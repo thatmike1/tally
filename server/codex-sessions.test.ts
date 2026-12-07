@@ -1,5 +1,5 @@
 // tests for reading Codex rollouts and splitting the Codex weekly meter across threads.
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -14,8 +14,10 @@ import {
   scanRollouts,
   splitCodexWeek,
   threadSince,
+  useRolloutStore,
   type CodexRollout,
 } from './codex-sessions'
+import { CodexRolloutStore } from './codex-store'
 
 const RESET = 2_000_000_000
 const FROM = RESET - 7 * 86_400
@@ -183,6 +185,42 @@ describe('scanRollouts', () => {
     const split = splitCodexWeek(rollouts, { from: FROM, resetsAt: RESET }, null, new Map(), FROM + 100)!
     expect(split.totalCredits).toBeCloseTo(10)
     expect(split.threads.map((row) => [row.id, row.calls])).toEqual([['v', 1], ['a', 1]])
+  })
+
+  it('keeps counting a rollout pruned from disk once the store has read it', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'tally-codex-home-'))
+    const roots = codexSessionRoots(home)
+    const mirror = join(home, '.cache', 'tally', 'codex-sources', 'laptop', 'sessions')
+    const dir = join(mirror, '2026', '10', '04')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'rollout-2026-10-04T10-00-00-p.jsonl')
+    writeFileSync(file, `${[meta('p'), turn('gpt-5.6-sol'), usage('p', 'r1', FROM + 5, sol(4)), reading(FROM + 6, 1)].join('\n')}\n`)
+    const dbDir = mkdtempSync(join(tmpdir(), 'tally-codex-store-'))
+    let store = new CodexRolloutStore(join(dbDir, 'rollouts.sqlite'))
+    useRolloutStore(store)
+    try {
+      const before = await scanRollouts(0, codexSessionRoots(home))
+      expect(before.map((r) => r.id)).toEqual(['p'])
+
+      // pruned, and read by a fresh server that never saw the file
+      rmSync(file)
+      store.close()
+      store = new CodexRolloutStore(join(dbDir, 'rollouts.sqlite'))
+      useRolloutStore(store)
+      const after = await scanRollouts(0, codexSessionRoots(home))
+      expect(after).toEqual(before)
+      expect(await codexSessionDetail('p', { root: codexSessionRoots(home), now: FROM + 100 })).not.toBeNull()
+
+      // another root that still holds the thread stands in for the pruned copy
+      const local = join(roots[0]!, '2026', '10', '04')
+      mkdirSync(local, { recursive: true })
+      writeFileSync(join(local, 'rollout-2026-10-04T10-00-00-p.jsonl'), `${[meta('p'), turn('gpt-5.6-sol'), usage('p', 'r1', FROM + 5, sol(4))].join('\n')}\n`)
+      const replaced = await scanRollouts(0, codexSessionRoots(home))
+      expect(replaced.map((r) => r.path)).toEqual([join(local, 'rollout-2026-10-04T10-00-00-p.jsonl')])
+    } finally {
+      useRolloutStore(null)
+      store.close()
+    }
   })
 
   it('reads nothing extra when no upstream copy exists', async () => {

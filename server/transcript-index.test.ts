@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { PARSER_VERSION, TranscriptIndex } from './transcript-index'
 import { projectsRoot, scan, transcriptFiles, type RequestRecord } from './transcripts'
+import { sessionDetail } from './session-detail'
 
 const FIXTURE_HOME = join(import.meta.dirname, '..', 'test', 'fixtures', 'home')
 const FIXTURE_ROOT = projectsRoot(FIXTURE_HOME)
@@ -113,17 +114,68 @@ describe('TranscriptIndex', () => {
     index.close()
   })
 
-  it('drops the rows of a file that vanished', async () => {
+  it('keeps the rows of a file pruned from disk, and counts them again if it comes back', async () => {
     const root = copyRoot()
     const index = new TranscriptIndex({ root, path: ':memory:' })
     await index.refresh()
     const agent = transcriptFiles(root).find((f) => f.agent)!
-    const had = index.query(0, 9e9).records.filter((r) => r.file === agent.path).length
-    expect(had).toBeGreaterThan(0)
+    const before = sorted(index.query(0, 9e9).records)
+    expect(before.some((r) => r.file === agent.path)).toBe(true)
+    const saved = join(root, '..', 'saved.jsonl')
+    cpSync(agent.path, saved, { preserveTimestamps: true })
     rmSync(agent.path)
+
+    const pass = await index.refresh()
+    expect(pass.gone).toBe(1)
+    expect(pass.dropped).toBe(0)
+    expect(sorted(index.query(0, 9e9).records)).toEqual(before)
+    // a later pass leaves it be
+    expect((await index.refresh()).gone).toBe(1)
+
+    cpSync(saved, agent.path, { preserveTimestamps: true })
+    const back = await index.refresh()
+    expect(back.gone).toBe(0)
+    expect(sorted(index.query(0, 9e9).records)).toEqual(before)
+    index.close()
+  })
+
+  it('still details a session whose transcripts were all pruned', async () => {
+    const root = copyRoot()
+    const index = new TranscriptIndex({ root, path: ':memory:' })
+    await index.refresh()
+    const lead = transcriptFiles(root).find((f) => !f.agent)!
+    const before = await sessionDetail(lead.sessionId, { root, index, now: 9e9 })
+    expect(before).not.toBeNull()
+    for (const file of transcriptFiles(root).filter((f) => f.sessionId === lead.sessionId)) rmSync(file.path)
+    await index.refresh()
+    expect(await sessionDetail(lead.sessionId, { root, index, now: 9e9 })).toEqual(before)
+    index.close()
+  })
+
+  it('drops a pruned copy when another copy of the same session file stands in for it', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'tally-index-home-'))
+    temps.push(home)
+    const root = projectsRoot(home)
+    cpSync(FIXTURE_ROOT, root, { recursive: true })
+    const lead = transcriptFiles(root).find((f) => !f.agent)!
+    const mirror = join(home, '.cache', 'tally', 'claude-sources', 'laptop', 'projects')
+    const copy = join(mirror, lead.path.slice(root.length + 1))
+    mkdirSync(join(copy, '..'), { recursive: true })
+    cpSync(lead.path, copy)
+    // the mirror's copy is the longer one, so it is the copy the index reads
+    appendFileSync(copy, `${JSON.stringify({ type: 'other', note: 'longer' })}\n`)
+    const index = new TranscriptIndex({ root, path: ':memory:' })
+    await index.refresh()
+    expect(index.fileState(copy)).not.toBeNull()
+    const before = index.query(0, 9e9).records.length
+
+    rmSync(copy)
     const pass = await index.refresh()
     expect(pass.dropped).toBe(1)
-    expect(index.query(0, 9e9).records.some((r) => r.file === agent.path)).toBe(false)
+    expect(pass.gone).toBe(0)
+    expect(index.fileState(copy)).toBeNull()
+    expect(index.fileState(lead.path)).not.toBeNull()
+    expect(index.query(0, 9e9).records.length).toBe(before)
     index.close()
   })
 

@@ -16,8 +16,10 @@ vi.mock('./sampler', () => ({ bootedBySystemd: mocks.booted, systemdSampler: moc
 vi.mock('./state', () => ({ buildState: mocks.buildState }))
 vi.mock('./transcript-index', () => ({ TranscriptIndex: class { refresh = mocks.refresh; close = mocks.closeIndex } }))
 vi.mock('./widget', () => ({ writeWidget: mocks.writeWidget, removeWidget: mocks.removeWidget }))
+vi.mock('./codex-store', () => ({ CodexRolloutStore: class {} }))
+vi.mock('./codex-sessions', () => ({ useRolloutStore: () => {} }))
 
-const counts = { seen: 4, parsed: 1, skipped: 3, dropped: 0, failed: 0, records: 2, reread: 0, stale: 0, seconds: 0.1 }
+const counts = { seen: 4, parsed: 1, skipped: 3, dropped: 0, gone: 0, failed: 0, records: 2, reread: 0, stale: 0, seconds: 0.1 }
 const handlers = new Map<string, (...args: unknown[]) => void>()
 const originalArgv = [...process.argv]
 const opener = Object.assign(new EventEmitter(), { unref: vi.fn() })

@@ -80,6 +80,14 @@ CODEX_STAMP = os.path.join(CACHE, "codex-upstream.synced")
 CLAUDE_SOURCES = os.environ.get("CLAUDE_SOURCES", "")
 CLAUDE_SOURCES_DIR = os.path.join(CACHE, "claude-sources")
 CODEX_SOURCES_DIR = os.path.join(CACHE, "codex-sources")
+# `SOURCE_DAYS=14` copies only files the other machine wrote in the last 14 days,
+# for a box that prunes its mirrors once they are backed up: the server keeps
+# what it read of a pruned file, and an old file is never copied back. unset
+# copies everything, which a mirror nobody prunes wants
+try:
+    SOURCE_DAYS = max(0, int(os.environ.get("SOURCE_DAYS", "0") or 0))
+except ValueError:
+    SOURCE_DAYS = 0
 # a few seconds under three timer ticks, so the 15-minute cadence does not slip to 20
 CODEX_EVERY = 15 * 60 - 30
 # ssh gives up on an asleep or offline machine fast, and rsync on a stalled one
@@ -205,6 +213,21 @@ def rsync(args: list, append_only: bool = True) -> tuple:
 ROLLOUTS = ["--prune-empty-dirs", "--include=*/", "--include=rollout-*.jsonl", "--exclude=*"]
 
 
+def recent_files(target: str, remote: str, pattern: str) -> tuple:
+    """the files under `remote` written in the last SOURCE_DAYS, as (exit code, list file path)"""
+    command = f"cd {remote} 2>/dev/null && find . -type f -name '{pattern}' -mtime -{SOURCE_DAYS} -printf '%P\\n'"
+    try:
+        done = subprocess.run(SSH.split() + [target, command], capture_output=True, text=True, timeout=300)
+    except (subprocess.SubprocessError, OSError) as e:
+        return (None, str(e))
+    if done.returncode != 0:
+        return (done.returncode, done.stderr.strip()[-300:])
+    handle, path = tempfile.mkstemp(prefix="tally-source-", suffix=".list")
+    with os.fdopen(handle, "w") as f:
+        f.write(done.stdout)
+    return (0, path)
+
+
 def sync_source(name: str, target: str, force: bool = False, kind: str = "codex") -> None:
     """mirror one machine, retaining its last good files and status when offline"""
     root = os.path.join(CLAUDE_SOURCES_DIR if kind == "claude" else CODEX_SOURCES_DIR, name)
@@ -221,7 +244,17 @@ def sync_source(name: str, target: str, force: bool = False, kind: str = "codex"
     started = int(time.time())
     filters = ["--prune-empty-dirs", "--include=*/", "--include=*.jsonl", "--exclude=*"] if kind == "claude" else ROLLOUTS
     remote = ".claude/projects" if kind == "claude" else ".codex/sessions"
-    code, err = rsync(filters + [f"{target}:{remote}/", os.path.join(root, directory) + "/"], append_only=kind == "codex")
+    listing = None
+    if SOURCE_DAYS:
+        code, listing = recent_files(target, remote, "*.jsonl" if kind == "claude" else "rollout-*.jsonl")
+        if code != 0:
+            # ssh's own failure is the same unreachable machine rsync would report
+            err, listing = listing, None
+    if not SOURCE_DAYS or listing:
+        extra = [f"--files-from={listing}"] if listing else []
+        code, err = rsync(filters + extra + [f"{target}:{remote}/", os.path.join(root, directory) + "/"], append_only=kind == "codex")
+    if listing:
+        os.unlink(listing)
     status = {"name": name, "target": target, "checkedAt": started, "ok": code == 0, "lastOkAt": previous.get("lastOkAt")}
     if code == 0:
         status["lastOkAt"] = started

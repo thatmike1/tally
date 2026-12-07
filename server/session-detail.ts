@@ -5,6 +5,7 @@
 // the index answers a file whose mtime and size still match it; anything newer
 // on disk is parsed there and then, so a click on a running session shows the
 // requests it made a second ago.
+import { basename } from 'node:path'
 import type { AgentLane, RequestPoint, SessionDetail } from './history-types'
 import { totalTokens } from './prices'
 import { LIVE_WINDOW, projectPath } from './lanes'
@@ -77,6 +78,9 @@ export async function sessionDetail(sessionId: string, options: DetailOptions = 
   const now = at ?? options.now ?? Date.now() / 1000
   const index = options.index ?? null
   const files = transcriptFiles(root).filter((file) => file.sessionId === sessionId)
+  // a pruned file answers from the index, which kept its rows
+  const onDisk = new Set(files.map((file) => basename(file.path)))
+  for (const file of index?.goneFiles(sessionId) ?? []) if (!onDisk.has(basename(file.path))) files.push(file)
   if (!files.length) return null
 
   const lanes: AgentLane[] = []

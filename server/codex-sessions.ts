@@ -17,6 +17,7 @@ import { agentsviewUrl } from './session-detail'
 import { nativeThreads, statePath } from './t3'
 import { codexSpeed, jsonObject, speedMultiplier, t3TurnSpeeds, type CodexSpeed } from './codex-speed'
 import { modelFact, modelFacts } from './models'
+import type { CodexRolloutStore } from './codex-store'
 
 type CodexRate = { input: number; cached: number; output: number }
 
@@ -289,13 +290,30 @@ function collectRollouts(root: string, out: { path: string; mtime: number; size:
 
 const parsed = new Map<string, { mtime: number; size: number; rollout: CodexRollout | null }>()
 
-async function parseFile(path: string): Promise<CodexRollout | null> {
+let store: CodexRolloutStore | null = null
+
+/**
+ * keeps every parse on disk as well, so a rollout pruned after its backup still
+ * counts. the server sets one; tests and one-off scripts parse in memory only
+ */
+export function useRolloutStore(next: CodexRolloutStore | null): void {
+  store = next
+  parsed.clear()
+}
+
+/** a stored parse priced against today's models.json, the way a fresh parse would be */
+function repriced(rollout: CodexRollout): CodexRollout {
+  return { ...rollout, calls: rollout.calls.map((call) => ({ ...call, ...codexCredits(call.model, call.input, call.cached, call.output, call.speed) })) }
+}
+
+/** undefined when the file could not be read at all, so no parse is stored for it */
+async function parseFile(path: string): Promise<CodexRollout | null | undefined> {
   const stream = createReadStream(path, { encoding: 'utf8' })
   const lines: string[] = []
   try {
     for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) lines.push(line)
   } catch {
-    return null
+    return undefined
   }
   return parseRolloutLines(path, lines)
 }
@@ -310,14 +328,29 @@ async function parseFile(path: string): Promise<CodexRollout | null> {
 export async function scanRollouts(since: number, root: string | string[] = codexSessionRoots(), until?: number, t3 = statePath(dirname(dirname(typeof root === 'string' ? root : root[0]!)))): Promise<CodexRollout[]> {
   const out: CodexRollout[] = []
   const speeds = t3TurnSpeeds(t3)
-  for (const file of rolloutFiles(root)) {
+  const files: { path: string; mtime: number; size: number; pruned?: boolean }[] = rolloutFiles(root)
+  if (store) {
+    // a rollout pruned from every root is answered from its stored parse
+    const listed = new Set(files.map((file) => basename(file.path)))
+    for (const gone of store.pruned(typeof root === 'string' ? [root] : root, listed)) files.push({ ...gone, pruned: true })
+  }
+  for (const file of files) {
     if (file.mtime < since) continue
     const cached = parsed.get(file.path)
     let rollout: CodexRollout | null
     if (cached && cached.mtime === file.mtime && cached.size === file.size) {
       rollout = cached.rollout
     } else {
-      rollout = await parseFile(file.path)
+      const stored = !store ? null : file.pruned ? store.any(file.path) : store.fresh(file.path, file.mtime, file.size)?.rollout
+      if (stored) {
+        rollout = repriced(stored)
+      } else if (file.pruned) {
+        rollout = null
+      } else {
+        const read = await parseFile(file.path)
+        rollout = read ?? null
+        if (read !== undefined) store?.put(file.path, file.mtime, file.size, read)
+      }
       parsed.set(file.path, { mtime: file.mtime, size: file.size, rollout })
     }
     if (rollout) {

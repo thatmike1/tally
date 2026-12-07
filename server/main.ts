@@ -6,6 +6,8 @@ import { parseArgs } from 'node:util'
 import { serve } from '@hono/node-server'
 import { createApp } from './app'
 import { startCodexUsageReader } from './codex-usage'
+import { CodexRolloutStore } from './codex-store'
+import { useRolloutStore } from './codex-sessions'
 import { defaultConfig, tallyConfig } from './config'
 import { loadModelFacts, reloadModelFacts } from './models'
 import { bootedBySystemd, inProcessSampler, systemdSampler } from './sampler'
@@ -59,7 +61,7 @@ function logPass(counts: RefreshCounts): void {
   const reread = counts.reread > 0 || counts.stale > 0 ? `, ${counts.reread} reread for a new field (${counts.stale} to go)` : ''
   console.log(
     `tally: index pass in ${counts.seconds.toFixed(1)}s — ${counts.seen} files seen, ${counts.parsed} parsed, ` +
-      `${counts.skipped} skipped, ${counts.dropped} dropped${failed}, ${counts.records} records written${reread}`,
+      `${counts.skipped} skipped, ${counts.dropped} dropped, ${counts.gone} kept after pruning${failed}, ${counts.records} records written${reread}`,
   )
 }
 
@@ -80,6 +82,8 @@ async function main(): Promise<void> {
 
   const uiDist = resolve(dirname(fileURLToPath(import.meta.url)), '../ui/dist')
   const index = new TranscriptIndex()
+  // Codex rollouts are parsed into their own store, so a pruned one still counts
+  useRolloutStore(new CodexRolloutStore())
   const app = createApp({ uiDist, index, config })
 
   // the first build reads the whole tree, so it runs in the background and the

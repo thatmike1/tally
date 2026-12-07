@@ -12,13 +12,18 @@
 // build has reached and `buildState` falls back to a live `scan()` until it is
 // deep enough.
 //
+// a file that leaves the tree keeps its rows, marked `gone`: transcripts are
+// pruned once the Drive backup holds them (a Claude transcript after 60 days,
+// a mirrored one after 14), and the history they priced must outlive them.
+// only a file another copy of the same session now stands in for is dropped.
+//
 // a parser change that adds a field bumps `PARSER_VERSION`. every file stored
 // under an older one is reread in the background, newest first, a few seconds
 // at a time between the ordinary passes, so the page keeps answering off the
 // old rows (the new field null on them) while the index fills.
 import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import type { IndexProgress } from './history-types'
 import { costOf, familyOf, isPriced, priceTableKey } from './prices'
@@ -46,8 +51,10 @@ export interface RefreshCounts {
   parsed: number
   /** files whose mtime and size still matched the index */
   skipped: number
-  /** indexed files that no longer exist */
+  /** indexed files dropped because another copy of the same session file replaced them */
   dropped: number
+  /** indexed files no longer on disk whose rows are kept (pruned after backup) */
+  gone: number
   /**
    * files whose parse or store threw and that are still on disk afterwards.
    * they are left out of `files`, so the next pass reads them again.
@@ -89,7 +96,8 @@ CREATE TABLE IF NOT EXISTS files (
   first_t REAL,
   last_t REAL,
   lines INTEGER,
-  parser INTEGER NOT NULL DEFAULT 0
+  parser INTEGER NOT NULL DEFAULT 0,
+  gone INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS files_session ON files(session_id);
 CREATE INDEX IF NOT EXISTS files_mtime ON files(mtime);
@@ -125,6 +133,11 @@ export interface FileState {
 
 /** how many files a pass handles before it gives the event loop a turn */
 const YIELD_EVERY = 250
+
+/** one session file whichever root holds it: `transcriptFiles` keeps one copy per key */
+function copyKey(sessionId: string, path: string): string {
+  return `${sessionId}/${basename(path)}`
+}
 
 function toRecord(row: Record<string, any>): RequestRecord {
   const model = String(row.model)
@@ -177,11 +190,13 @@ export class TranscriptIndex {
     deleteRequests: StatementSync
     insertRequest: StatementSync
     deleteFile: StatementSync
+    markGone: StatementSync
     allFiles: StatementSync
     window: StatementSync
     bySession: StatementSync
     byFile: StatementSync
     sessions: StatementSync
+    goneBySession: StatementSync
     setMeta: StatementSync
     getMeta: StatementSync
   }
@@ -215,7 +230,7 @@ export class TranscriptIndex {
       ),
       updateFile: this.db.prepare(
         `UPDATE files SET session_id = ?, project = ?, agent = ?, mtime = ?, size = ?, title = ?, cwd = ?,
-         first_t = ?, last_t = ?, lines = ?, parser = ? WHERE id = ?`,
+         first_t = ?, last_t = ?, lines = ?, parser = ?, gone = 0 WHERE id = ?`,
       ),
       deleteRequests: this.db.prepare('DELETE FROM requests WHERE file_id = ?'),
       insertRequest: this.db.prepare(
@@ -223,7 +238,8 @@ export class TranscriptIndex {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       deleteFile: this.db.prepare('DELETE FROM files WHERE id = ?'),
-      allFiles: this.db.prepare('SELECT id, path, mtime, size, parser FROM files'),
+      markGone: this.db.prepare('UPDATE files SET gone = ? WHERE id = ?'),
+      allFiles: this.db.prepare('SELECT id, path, session_id, mtime, size, parser, gone FROM files'),
       window: this.db.prepare(
         `SELECT ${RECORD_COLUMNS} FROM requests r JOIN files f ON f.id = r.file_id
           WHERE r.t >= ? AND r.t < ? ORDER BY r.t`,
@@ -239,6 +255,9 @@ export class TranscriptIndex {
       sessions: this.db.prepare(
         'SELECT session_id, project, title, cwd, mtime FROM files WHERE agent = 0 AND mtime >= ?',
       ),
+      goneBySession: this.db.prepare(
+        'SELECT path, session_id, project, agent, mtime, size FROM files WHERE session_id = ? AND gone = 1',
+      ),
       setMeta: this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?'),
       getMeta: this.db.prepare('SELECT value FROM meta WHERE key = ?'),
     }
@@ -246,7 +265,7 @@ export class TranscriptIndex {
     this.builtAt = stored?.value ? Number(stored.value) : null
     this.repriceIfStale()
     this.stale = Number(
-      (this.db.prepare('SELECT COUNT(*) AS n FROM files WHERE parser < ?').get(PARSER_VERSION) as { n: number }).n,
+      (this.db.prepare('SELECT COUNT(*) AS n FROM files WHERE parser < ? AND gone = 0').get(PARSER_VERSION) as { n: number }).n,
     )
   }
 
@@ -271,6 +290,9 @@ export class TranscriptIndex {
       if (!columns('requests').has('effort')) {
         this.db.exec('ALTER TABLE requests ADD COLUMN effort TEXT')
         this.db.exec('UPDATE files SET parser = 1 WHERE parser < 1 AND first_t IS NULL')
+      }
+      if (!columns('files').has('gone')) {
+        this.db.exec('ALTER TABLE files ADD COLUMN gone INTEGER NOT NULL DEFAULT 0')
       }
       this.db.exec('COMMIT')
     } catch (error) {
@@ -352,13 +374,16 @@ export class TranscriptIndex {
     const started = Date.now()
     // newest first, so the block the page is showing lands in the index first
     const files = transcriptFiles(this.root).sort((a, b) => b.mtime - a.mtime)
-    const known = new Map<string, { id: number; mtime: number; size: number; parser: number }>()
+    const known = new Map<string, { id: number; path: string; sessionId: string; mtime: number; size: number; parser: number; gone: boolean }>()
     for (const row of this.statements.allFiles.all() as Record<string, any>[]) {
       known.set(String(row.path), {
         id: Number(row.id),
+        path: String(row.path),
+        sessionId: String(row.session_id),
         mtime: Number(row.mtime),
         size: Number(row.size),
         parser: Number(row.parser),
+        gone: Number(row.gone) === 1,
       })
     }
     this.building = true
@@ -369,6 +394,7 @@ export class TranscriptIndex {
     let skipped = 0
     let records = 0
     let dropped = 0
+    let gone = 0
     let reread = 0
     this.failed = 0
     // unchanged files stored under an older parser, newest first: their rows
@@ -386,13 +412,17 @@ export class TranscriptIndex {
         // nothing was written: `store` rolls back. a file that is still on disk
         // is a failure: its old rows go too, so nothing claims it is indexed and
         // the next pass reads it again. a file that vanished mid-pass is not a
-        // failure, it is gone, and it is dropped like any other missing file
-        if (id !== null) {
-          this.statements.deleteRequests.run(id)
-          this.statements.deleteFile.run(id)
+        // failure, it was pruned, and it keeps what was read of it before
+        if (existsSync(file.path)) {
+          if (id !== null) {
+            this.statements.deleteRequests.run(id)
+            this.statements.deleteFile.run(id)
+          }
+          this.failed++
+        } else if (id !== null) {
+          this.statements.markGone.run(1, id)
+          gone++
         }
-        if (existsSync(file.path)) this.failed++
-        else dropped++
         return false
       }
     }
@@ -402,6 +432,8 @@ export class TranscriptIndex {
       known.delete(file.path)
       if (row && row.mtime === file.mtime && row.size === file.size) {
         skipped++
+        // a pruned file copied back unchanged is simply on disk again
+        if (row.gone) this.statements.markGone.run(0, row.id)
         if (row.parser < PARSER_VERSION) older.push({ file, id: row.id })
       } else if (await read(file, row?.id ?? null)) {
         parsed++
@@ -410,9 +442,20 @@ export class TranscriptIndex {
       this.frontier = file.mtime
       if (this.done % YIELD_EVERY === 0) await new Promise<void>((resolve) => setImmediate(resolve))
     }
-    for (const gone of known.values()) {
-      this.statements.deleteRequests.run(gone.id)
-      this.statements.deleteFile.run(gone.id)
+    // what is left in `known` is not on the list. a file still on disk lost the
+    // dedupe to another copy, and a session file now read from another path is
+    // that copy's to count: both are dropped. the rest were pruned, and keep
+    // their rows so the history they priced stays
+    const listed = new Set(files.map((file) => copyKey(file.sessionId, file.path)))
+    for (const missing of known.values()) {
+      if (existsSync(missing.path) || listed.has(copyKey(missing.sessionId, missing.path))) {
+        this.statements.deleteRequests.run(missing.id)
+        this.statements.deleteFile.run(missing.id)
+        dropped++
+      } else {
+        if (!missing.gone) this.statements.markGone.run(1, missing.id)
+        gone++
+      }
     }
     // a file that can never be read must not hold the build open forever, so the
     // pass completes and `progress().failed` carries what it could not index
@@ -438,7 +481,8 @@ export class TranscriptIndex {
       seen: files.length,
       parsed,
       skipped,
-      dropped: known.size + dropped,
+      dropped,
+      gone,
       failed: this.failed,
       records,
       reread,
@@ -548,6 +592,18 @@ export class TranscriptIndex {
       title: row.title === null || row.title === undefined ? null : String(row.title),
       cwd: row.cwd === null || row.cwd === undefined ? null : String(row.cwd),
     }
+  }
+
+  /** a session's files that were pruned from disk, as the index last saw them */
+  goneFiles(sessionId: string): TranscriptFile[] {
+    return (this.statements.goneBySession.all(sessionId) as Record<string, any>[]).map((row) => ({
+      path: String(row.path),
+      sessionId: String(row.session_id),
+      project: String(row.project),
+      agent: Number(row.agent) === 1,
+      mtime: Number(row.mtime),
+      size: Number(row.size),
+    }))
   }
 
   /** one file's indexed records, oldest first */
