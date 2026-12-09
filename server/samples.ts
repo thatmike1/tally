@@ -8,9 +8,10 @@
 //   - `resets_at` jitters by a second between samples of the same block, so the
 //     block key is `round(resets_at / 60) * 60`.
 //   - inside a block the meter only climbs; a lower reading is stale.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { readAppended, type Cursor } from './appended'
 
 export const FIVE_HOURS = 5 * 3600
 
@@ -76,38 +77,27 @@ export function readSamples(path = limitsLogPath()): Sample[] {
   return readLog(path).samples
 }
 
-/**
- * the samples, plus when the account was last read at all. right after a reset
- * the endpoint reports the five-hour meter at 0 with no `resets_at` until the
- * next message opens a block; that row is no sample, but it is a reading.
- */
-export function readLog(path = limitsLogPath()): { samples: Sample[]; lastRead: number | null } {
-  let text: string
+/** one log line: the reading time of an api row, and its sample when it carried a five-hour meter */
+function parseRow(line: string): { t: number | null; sample: Sample | null } | null {
+  if (!line.trim()) return null
+  let row: Record<string, any>
   try {
-    text = readFileSync(path, 'utf8')
+    row = JSON.parse(line)
   } catch {
-    return { samples: [], lastRead: null }
+    return null
   }
-  const out: Sample[] = []
-  let lastRead: number | null = null
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue
-    let row: Record<string, any>
-    try {
-      row = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (row.src !== 'api') continue
-    if (Number.isFinite(Number(row.t))) lastRead = Math.max(lastRead ?? 0, Number(row.t))
-    const fiveHour = row.limits?.five_hour
-    if (!fiveHour?.resets_at) continue
-    const sevenDay = row.limits?.seven_day ?? null
-    const unknown: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(row)) {
-      if (!KNOWN_KEYS.has(key)) unknown[key] = value
-    }
-    out.push({
+  if (row.src !== 'api') return null
+  const t = Number.isFinite(Number(row.t)) ? Number(row.t) : null
+  const fiveHour = row.limits?.five_hour
+  if (!fiveHour?.resets_at) return { t, sample: null }
+  const sevenDay = row.limits?.seven_day ?? null
+  const unknown: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(row)) {
+    if (!KNOWN_KEYS.has(key)) unknown[key] = value
+  }
+  return {
+    t,
+    sample: {
       t: Number(row.t),
       pct: Number(fiveHour.used_percentage),
       resetsAt: Number(fiveHour.resets_at),
@@ -130,10 +120,59 @@ export function readLog(path = limitsLogPath()): { samples: Sample[]; lastRead: 
       rawExtra:
         row.raw_extra && typeof row.raw_extra === 'object' && !Array.isArray(row.raw_extra) ? row.raw_extra : {},
       unknown,
-    })
+    },
   }
-  out.sort((a, b) => a.t - b.t)
-  return { samples: out, lastRead }
+}
+
+const byTime = (a: Sample, b: Sample) => a.t - b.t
+
+interface ParsedLog {
+  cursor: Cursor
+  samples: Sample[]
+  lastRead: number | null
+}
+
+// the log only grows, so each path keeps what its lines already parsed into
+const parsedLogs = new Map<string, ParsedLog>()
+
+/**
+ * the samples, plus when the account was last read at all. right after a reset
+ * the endpoint reports the five-hour meter at 0 with no `resets_at` until the
+ * next message opens a block; that row is no sample, but it is a reading.
+ *
+ * only lines appended since the last call are parsed. the result is the caller's
+ * own array; the sample objects are shared with the next call and are not to be
+ * changed.
+ */
+export function readLog(path = limitsLogPath()): { samples: Sample[]; lastRead: number | null } {
+  const known = parsedLogs.get(path)
+  const read = readAppended(path, known?.cursor ?? null)
+  if (!read) {
+    parsedLogs.delete(path)
+    return { samples: [], lastRead: null }
+  }
+  const log: ParsedLog = known && !read.reset ? known : { cursor: read.cursor, samples: [], lastRead: null }
+  log.cursor = read.cursor
+  parsedLogs.set(path, log)
+  // the sampler writes in time order, but a pulled reading can land late
+  let ordered = true
+  for (const line of read.lines) {
+    const row = parseRow(line)
+    if (!row) continue
+    if (row.t !== null) log.lastRead = Math.max(log.lastRead ?? 0, row.t)
+    if (!row.sample) continue
+    const previous = log.samples.at(-1)
+    if (previous && byTime(previous, row.sample) > 0) ordered = false
+    log.samples.push(row.sample)
+  }
+  // a stable sort of the kept order plus the new lines is the order a sort of the whole file gives
+  if (!ordered) log.samples.sort(byTime)
+  // a line still being written counts this once, the way a full read would see it
+  const pending = read.tail === null ? null : parseRow(read.tail)
+  if (!pending) return { samples: log.samples.slice(), lastRead: log.lastRead }
+  const lastRead = pending.t === null ? log.lastRead : Math.max(log.lastRead ?? 0, pending.t)
+  if (!pending.sample) return { samples: log.samples.slice(), lastRead }
+  return { samples: [...log.samples, pending.sample].sort(byTime), lastRead }
 }
 
 /** samples grouped into five-hour blocks, oldest block first */

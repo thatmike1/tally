@@ -10,8 +10,8 @@
 // the file is append-only and written by a timer, so a half-written last line is
 // normal: a row that does not parse, or that carries no breakdown, is skipped
 // rather than treated as an empty breakdown.
-import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { readAppended, type Cursor } from './appended'
 import { cacheFile } from './samples'
 
 export function usageRawPath(home = homedir()): string {
@@ -39,47 +39,65 @@ function isoSeconds(value: unknown): number | null {
   return Number.isFinite(ms) ? ms / 1000 : null
 }
 
+function parseBreakdown(line: string): BreakdownSample | null {
+  if (!line.trim()) return null
+  let row: Record<string, any>
+  try {
+    row = JSON.parse(line)
+  } catch {
+    return null
+  }
+  const at = Number(row?.t)
+  if (!Number.isFinite(at)) return null
+  const breakdown = row?.payload?.seven_day_breakdown
+  if (!breakdown || !Array.isArray(breakdown.rows)) return null
+  const rows: Record<string, number> = {}
+  for (const entry of breakdown.rows) {
+    const key = entry?.key
+    const percent = Number(entry?.percent)
+    if (typeof key !== 'string' || !Number.isFinite(percent)) continue
+    rows[key] = percent
+  }
+  if (!Object.keys(rows).length) return null
+  return {
+    at,
+    asOf: isoSeconds(breakdown.as_of),
+    windowStart: isoSeconds(breakdown.window_started_at),
+    rows,
+  }
+}
+
+const byTime = (a: BreakdownSample, b: BreakdownSample) => a.at - b.at
+
+// the log only grows (60 MB by Dec 2026), so each path keeps what its lines already parsed into
+const parsedLogs = new Map<string, { cursor: Cursor; samples: BreakdownSample[] }>()
+
 /**
  * every breakdown in the log, oldest first. malformed lines, rows with no
- * breakdown and rows with no usable `rows` array are skipped.
+ * breakdown and rows with no usable `rows` array are skipped. only lines
+ * appended since the last call are parsed; the returned array is the caller's.
  */
 export function readBreakdowns(path = usageRawPath()): BreakdownSample[] {
-  let text: string
-  try {
-    text = readFileSync(path, 'utf8')
-  } catch {
+  const known = parsedLogs.get(path)
+  const read = readAppended(path, known?.cursor ?? null)
+  if (!read) {
+    parsedLogs.delete(path)
     return []
   }
-  const out: BreakdownSample[] = []
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue
-    let row: Record<string, any>
-    try {
-      row = JSON.parse(line)
-    } catch {
-      continue
-    }
-    const at = Number(row?.t)
-    if (!Number.isFinite(at)) continue
-    const breakdown = row?.payload?.seven_day_breakdown
-    if (!breakdown || !Array.isArray(breakdown.rows)) continue
-    const rows: Record<string, number> = {}
-    for (const entry of breakdown.rows) {
-      const key = entry?.key
-      const percent = Number(entry?.percent)
-      if (typeof key !== 'string' || !Number.isFinite(percent)) continue
-      rows[key] = percent
-    }
-    if (!Object.keys(rows).length) continue
-    out.push({
-      at,
-      asOf: isoSeconds(breakdown.as_of),
-      windowStart: isoSeconds(breakdown.window_started_at),
-      rows,
-    })
+  const log = known && !read.reset ? known : { cursor: read.cursor, samples: [] }
+  log.cursor = read.cursor
+  parsedLogs.set(path, log)
+  let ordered = true
+  for (const line of read.lines) {
+    const sample = parseBreakdown(line)
+    if (!sample) continue
+    const previous = log.samples.at(-1)
+    if (previous && byTime(previous, sample) > 0) ordered = false
+    log.samples.push(sample)
   }
-  out.sort((a, b) => a.at - b.at)
-  return out
+  if (!ordered) log.samples.sort(byTime)
+  const pending = read.tail === null ? null : parseBreakdown(read.tail)
+  return pending ? [...log.samples, pending].sort(byTime) : log.samples.slice()
 }
 
 export interface WindowQuery {

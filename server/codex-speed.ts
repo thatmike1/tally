@@ -1,6 +1,7 @@
 // speed changes purchased credits and included allowance by different amounts.
 // https://learn.chatgpt.com/docs/agent-configuration/speed, read 9 Oct 2026.
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { openReadOnly } from './sqlite'
 
 export type CodexSpeed = 'standard' | 'fast'
 
@@ -55,7 +56,7 @@ const cache = new Map<string, { sequence: number; speeds: Map<string, CodexSpeed
 export function t3TurnSpeeds(path: string): Map<string, CodexSpeed | null> {
   let db: DatabaseSync
   try {
-    db = new DatabaseSync(path, { readOnly: true })
+    db = openReadOnly(path)
   } catch {
     return new Map()
   }

@@ -8,12 +8,13 @@
 // are merged into segments the same way a Claude lane's requests are.
 //
 // T3 Code is running and writing to this file, so it is opened read-only.
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { jsonObject } from './codex-speed'
 import { LANE_GAP } from './history-types'
+import { openReadOnly } from './sqlite'
 
 export interface ThreadSegment {
   start: number
@@ -57,10 +58,10 @@ const SQL = `
    WHERE t.deleted_at IS NULL
 `
 
-const MESSAGES_SQL = `
-  SELECT thread_id AS id, created_at AS t
-    FROM projection_thread_messages
-`
+const MESSAGE_TABLES = ['projection_thread_messages', 'orchestration_v2_projection_messages'] as const
+
+/** how far past the window the string bounds on `created_at` reach; covers any offset a writer put on a timestamp */
+const WINDOW_MARGIN = 86_400
 
 /** checks projections in the selected database, never the frozen sibling file */
 function hasTable(db: DatabaseSync, name: string): boolean {
@@ -113,23 +114,41 @@ export function segmentsOfTimes(times: number[], gap = LANE_GAP): ThreadSegment[
 export function otherThreads(from: number, to: number, path = statePath(), gap = LANE_GAP): Thread[] {
   let db: DatabaseSync
   try {
-    db = new DatabaseSync(path, { readOnly: true })
+    db = openReadOnly(path)
   } catch {
     return []
   }
   try {
-    const times = new Map<string, number[]>()
     const v2 = hasTable(db, 'orchestration_v2_projection_threads')
-    const messages = v2 ? `${MESSAGES_SQL}
-      UNION SELECT thread_id AS id, created_at AS t FROM orchestration_v2_projection_messages
-      ORDER BY id, t` : MESSAGES_SQL
-    for (const row of db.prepare(messages).all()) {
-      const id = String(row.id)
-      const t = seconds(row.t, Number.NaN)
-      if (Number.isNaN(t)) continue
-      const list = times.get(id)
-      if (list) list.push(t)
-      else times.set(id, [t])
+    const tables = v2 ? [MESSAGE_TABLES[0], MESSAGE_TABLES[1]] : [MESSAGE_TABLES[0]]
+    // only the window's messages are read; the whole history is tens of
+    // thousands of rows, and the minute tick used to parse every one of them.
+    // the bounds compare as strings, so they sit a day wide and the exact cut
+    // is made on parsed seconds
+    const lo = new Date((from - WINDOW_MARGIN) * 1000).toISOString()
+    const hi = new Date((to + WINDOW_MARGIN) * 1000).toISOString()
+    const inWindowOf = new Map<string, Set<number>>()
+    for (const table of tables) {
+      for (const row of db.prepare(`SELECT thread_id AS id, created_at AS t FROM ${table} WHERE created_at >= ? AND created_at < ?`).all(lo, hi)) {
+        const t = seconds(row.t, Number.NaN)
+        if (Number.isNaN(t) || t < from || t >= to) continue
+        const id = String(row.id)
+        const set = inWindowOf.get(id)
+        if (set) set.add(t)
+        else inWindowOf.set(id, new Set([t]))
+      }
+    }
+    // a thread's whole history, only for the few threads the window touches
+    const ofThread = tables.map((table) => db.prepare(`SELECT created_at AS t FROM ${table} WHERE thread_id = ?`))
+    const allTimes = (id: string): number[] => {
+      const out: number[] = []
+      for (const statement of ofThread) {
+        for (const row of statement.all(id)) {
+          const t = seconds(row.t, Number.NaN)
+          if (!Number.isNaN(t)) out.push(t)
+        }
+      }
+      return out
     }
     const rows = new Map(db.prepare(SQL).all().map((row) => [String(row.id), row]))
     if (v2) {
@@ -144,15 +163,22 @@ export function otherThreads(from: number, to: number, path = statePath(), gap =
       const provider = String(row.provider ?? '')
       if (!provider || provider === 'claudeAgent') continue
       const id = String(row.id)
-      const own = times.get(id) ?? []
       const created = seconds(row.created_at, 0)
       const updated = seconds(row.updated_at, created)
-      // a thread with no message rows is a mark at its last update, never a
-      // bar from creation to now: nothing says it was busy in between
-      const inWindow = own.length ? own.filter((t) => t >= from && t < to) : updated >= from && updated < to ? [updated] : []
-      if (!inWindow.length) continue
+      const windowTimes = inWindowOf.get(id)
+      let inWindow: number[]
+      let first: number
+      if (windowTimes) {
+        inWindow = [...windowTimes].sort((a, b) => a - b)
+        first = Math.min(...allTimes(id))
+      } else {
+        // a thread with no message rows is a mark at its last update, never a
+        // bar from creation to now: nothing says it was busy in between
+        if (!(updated >= from && updated < to) || allTimes(id).length) continue
+        inWindow = [updated]
+        first = created
+      }
       const segments = segmentsOfTimes(inWindow, gap)
-      const first = own.length ? Math.min(...own) : created
       out.push({
         id,
         title: String(row.title ?? 'untitled'),
@@ -200,7 +226,7 @@ export function nativeThreads(provider: string, path = statePath()): Map<string,
   const out = new Map<string, NativeThread>()
   let db: DatabaseSync
   try {
-    db = new DatabaseSync(path, { readOnly: true })
+    db = openReadOnly(path)
   } catch {
     return out
   }

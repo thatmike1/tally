@@ -1,5 +1,5 @@
 // the meter log: which rows count, how blocks are keyed, what stale means.
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -166,5 +166,34 @@ describe('currentBlock', () => {
 
   it('has nothing to say about an empty log', () => {
     expect(currentBlock([], 10)).toBeNull()
+  })
+})
+
+describe('readLog across appends', () => {
+  it('gives after an append exactly what a fresh read of the whole file gives', () => {
+    const path = logWith([apiRow(100, 10, 18_000), { t: 150, src: 'api', limits: {} }, apiRow(200, 12, 18_000)])
+    expect(readLog(path).samples.map((s) => s.t)).toEqual([100, 200])
+    // a pulled reading that lands late, a statusline row, and a line still being written
+    appendFileSync(path, `${JSON.stringify(apiRow(160, 11, 18_000))}\n${JSON.stringify({ ...apiRow(400, 1, 18_000), src: 'statusline' })}\n`)
+    appendFileSync(path, JSON.stringify(apiRow(300, 14, 18_000)))
+    const again = readLog(path)
+    const fresh = logWith([])
+    copyFileSync(path, fresh)
+    expect(again).toEqual(readLog(fresh))
+    expect(again.samples.map((s) => s.t)).toEqual([100, 160, 200, 300])
+    expect(again.lastRead).toBe(300)
+  })
+
+  it('does not let a caller that changes the array change the next read', () => {
+    const path = logWith([apiRow(100, 10, 18_000)])
+    readLog(path).samples.push(readLog(path).samples[0]!)
+    expect(readLog(path).samples).toHaveLength(1)
+  })
+
+  it('forgets the old rows when the log is replaced', () => {
+    const path = logWith([apiRow(100, 10, 18_000), apiRow(200, 12, 18_000)])
+    expect(readLog(path).samples).toHaveLength(2)
+    writeFileSync(path, `${JSON.stringify(apiRow(500, 3, 20_000))}\n`)
+    expect(readLog(path).samples.map((s) => s.t)).toEqual([500])
   })
 })
