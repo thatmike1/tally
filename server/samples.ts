@@ -151,28 +151,35 @@ export function readLog(path = limitsLogPath()): { samples: Sample[]; lastRead: 
     parsedLogs.delete(path)
     return { samples: [], lastRead: null }
   }
-  const log: ParsedLog = known && !read.reset ? known : { cursor: read.cursor, samples: [], lastRead: null }
-  log.cursor = read.cursor
-  parsedLogs.set(path, log)
-  // the sampler writes in time order, but a pulled reading can land late
-  let ordered = true
+  const kept = known && !read.reset ? known : null
+  let lastRead = kept?.lastRead ?? null
+  const added: Sample[] = []
   for (const line of read.lines) {
     const row = parseRow(line)
     if (!row) continue
-    if (row.t !== null) log.lastRead = Math.max(log.lastRead ?? 0, row.t)
-    if (!row.sample) continue
-    const previous = log.samples.at(-1)
-    if (previous && byTime(previous, row.sample) > 0) ordered = false
-    log.samples.push(row.sample)
+    if (row.t !== null) lastRead = Math.max(lastRead ?? 0, row.t)
+    if (row.sample) added.push(row.sample)
+  }
+  // every new line parsed, so only now does the cursor move past them: a row
+  // that throws keeps throwing on each read, as it did when the whole file was read
+  const samples = kept ? kept.samples : []
+  // the sampler writes in time order, but a pulled reading can land late
+  let ordered = true
+  for (const sample of added) {
+    const previous = samples.at(-1)
+    if (previous && byTime(previous, sample) > 0) ordered = false
+    samples.push(sample)
   }
   // a stable sort of the kept order plus the new lines is the order a sort of the whole file gives
-  if (!ordered) log.samples.sort(byTime)
+  if (!ordered) samples.sort(byTime)
+  const log: ParsedLog = { cursor: read.cursor, samples, lastRead }
+  parsedLogs.set(path, log)
   // a line still being written counts this once, the way a full read would see it
   const pending = read.tail === null ? null : parseRow(read.tail)
   if (!pending) return { samples: log.samples.slice(), lastRead: log.lastRead }
-  const lastRead = pending.t === null ? log.lastRead : Math.max(log.lastRead ?? 0, pending.t)
-  if (!pending.sample) return { samples: log.samples.slice(), lastRead }
-  return { samples: [...log.samples, pending.sample].sort(byTime), lastRead }
+  const readAt = pending.t === null ? log.lastRead : Math.max(log.lastRead ?? 0, pending.t)
+  if (!pending.sample) return { samples: log.samples.slice(), lastRead: readAt }
+  return { samples: [...log.samples, pending.sample].sort(byTime), lastRead: readAt }
 }
 
 /** samples grouped into five-hour blocks, oldest block first */

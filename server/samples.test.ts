@@ -196,4 +196,12 @@ describe('readLog across appends', () => {
     writeFileSync(path, `${JSON.stringify(apiRow(500, 3, 20_000))}\n`)
     expect(readLog(path).samples.map((s) => s.t)).toEqual([500])
   })
+
+  it('keeps failing on a row that throws instead of skipping past it', () => {
+    const path = logWith([apiRow(10, 1, 18_000)])
+    readLog(path)
+    appendFileSync(path, `${JSON.stringify({ ...apiRow(20, 2, 18_000), scoped: 5 })}\n${JSON.stringify(apiRow(30, 3, 18_000))}\n`)
+    expect(() => readLog(path)).toThrow()
+    expect(() => readLog(path)).toThrow()
+  })
 })

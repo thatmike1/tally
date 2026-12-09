@@ -24,9 +24,12 @@ const weekdayFormat = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 
 
 /** `2026-09-11` for the Prague calendar day containing this instant */
 export function dayKey(t: number): string {
-  // every UTC offset is a whole number of quarter hours, so one quarter hour
-  // never straddles a local midnight and its key can be remembered. the daily
-  // pace runs this over every sample in the log on each state build
+  // since 1970 every UTC offset is a whole number of quarter hours, so one
+  // quarter hour never straddles a local midnight and its key can be
+  // remembered. the daily pace runs this over every sample in the log on each
+  // state build. older instants (Prague kept local mean time until 1891) are
+  // formatted every time
+  if (!(t >= 0)) return dayFormat.format(new Date(t * 1000))
   const quarter = Math.floor(t / QUARTER)
   const known = dayKeys.get(quarter)
   if (known !== undefined) return known

@@ -73,3 +73,25 @@ describe('readAppended', () => {
     expect(readAppended(path, first.cursor)!.lines).toEqual(['{"t":"čeština"}'])
   })
 })
+
+describe('readAppended against edits that are not appends', () => {
+  it('starts over when an early line changed but the bytes before the cursor did not', () => {
+    const filler = 'x'.repeat(100)
+    const path = file(`{"t":10}\n${filler}\n`)
+    const first = readAppended(path, null)!
+    writeFileSync(path, `{"t":90}\n${filler}\n{"t":30}\n`)
+    expect(readAppended(path, first.cursor)).toMatchObject({ reset: true, lines: ['{"t":90}', filler, '{"t":30}'] })
+  })
+
+  it('reads the whole file again once its cursor is an hour old', () => {
+    const path = file('a\n')
+    const first = readAppended(path, null, 0)!
+    appendFileSync(path, 'b\n')
+    expect(readAppended(path, first.cursor, 59 * 60_000)).toMatchObject({ reset: false, lines: ['b'] })
+    expect(readAppended(path, first.cursor, 61 * 60_000)).toMatchObject({ reset: true, lines: ['a', 'b'] })
+  })
+
+  it('treats a directory where the log should be as no log', () => {
+    expect(readAppended(mkdtempSync(join(tmpdir(), 'tally-appended-dir-')), null)).toBeNull()
+  })
+})

@@ -119,6 +119,9 @@ export function otherThreads(from: number, to: number, path = statePath(), gap =
     return []
   }
   try {
+    // one read transaction, so the window scan and the per-thread lookups see
+    // the same snapshot while T3 keeps writing
+    db.exec('BEGIN')
     const v2 = hasTable(db, 'orchestration_v2_projection_threads')
     const tables = v2 ? [MESSAGE_TABLES[0], MESSAGE_TABLES[1]] : [MESSAGE_TABLES[0]]
     // only the window's messages are read; the whole history is tens of
@@ -138,17 +141,18 @@ export function otherThreads(from: number, to: number, path = statePath(), gap =
         else inWindowOf.set(id, new Set([t]))
       }
     }
-    // a thread's whole history, only for the few threads the window touches
+    // a thread's first message, null when it has none; only asked for the few
+    // threads the window touches
     const ofThread = tables.map((table) => db.prepare(`SELECT created_at AS t FROM ${table} WHERE thread_id = ?`))
-    const allTimes = (id: string): number[] => {
-      const out: number[] = []
+    const firstMessage = (id: string): number | null => {
+      let first: number | null = null
       for (const statement of ofThread) {
-        for (const row of statement.all(id)) {
+        for (const row of statement.iterate(id)) {
           const t = seconds(row.t, Number.NaN)
-          if (!Number.isNaN(t)) out.push(t)
+          if (!Number.isNaN(t) && (first === null || t < first)) first = t
         }
       }
-      return out
+      return first
     }
     const rows = new Map(db.prepare(SQL).all().map((row) => [String(row.id), row]))
     if (v2) {
@@ -170,11 +174,11 @@ export function otherThreads(from: number, to: number, path = statePath(), gap =
       let first: number
       if (windowTimes) {
         inWindow = [...windowTimes].sort((a, b) => a - b)
-        first = Math.min(...allTimes(id))
+        first = firstMessage(id) ?? inWindow[0]!
       } else {
         // a thread with no message rows is a mark at its last update, never a
         // bar from creation to now: nothing says it was busy in between
-        if (!(updated >= from && updated < to) || allTimes(id).length) continue
+        if (!(updated >= from && updated < to) || firstMessage(id) !== null) continue
         inWindow = [updated]
         first = created
       }
@@ -198,6 +202,12 @@ export function otherThreads(from: number, to: number, path = statePath(), gap =
   } catch {
     return []
   } finally {
+    // the read transaction only held a snapshot; nothing to keep
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      // BEGIN itself failed, so there is nothing to end
+    }
     db.close()
   }
 }

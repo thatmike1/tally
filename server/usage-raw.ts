@@ -84,18 +84,22 @@ export function readBreakdowns(path = usageRawPath()): BreakdownSample[] {
     parsedLogs.delete(path)
     return []
   }
-  const log = known && !read.reset ? known : { cursor: read.cursor, samples: [] }
-  log.cursor = read.cursor
-  parsedLogs.set(path, log)
-  let ordered = true
+  const added: BreakdownSample[] = []
   for (const line of read.lines) {
     const sample = parseBreakdown(line)
-    if (!sample) continue
-    const previous = log.samples.at(-1)
-    if (previous && byTime(previous, sample) > 0) ordered = false
-    log.samples.push(sample)
+    if (sample) added.push(sample)
   }
-  if (!ordered) log.samples.sort(byTime)
+  // every new line parsed, so only now does the cursor move past them
+  const samples = known && !read.reset ? known.samples : []
+  let ordered = true
+  for (const sample of added) {
+    const previous = samples.at(-1)
+    if (previous && byTime(previous, sample) > 0) ordered = false
+    samples.push(sample)
+  }
+  if (!ordered) samples.sort(byTime)
+  const log = { cursor: read.cursor, samples }
+  parsedLogs.set(path, log)
   const pending = read.tail === null ? null : parseBreakdown(read.tail)
   return pending ? [...log.samples, pending].sort(byTime) : log.samples.slice()
 }
