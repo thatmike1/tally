@@ -220,6 +220,8 @@ export class TranscriptIndex {
     this.db = new DatabaseSync(this.path)
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
+    // a sort that misses an index stays in memory instead of a temp file in /var/tmp
+    this.db.exec('PRAGMA temp_store = MEMORY')
     this.db.exec(SCHEMA)
     this.migrate()
     this.statements = {

@@ -47,6 +47,8 @@ export class CodexRolloutStore {
     this.db = new DatabaseSync(path)
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
+    // a sort that misses an index stays in memory instead of a temp file in /var/tmp
+    this.db.exec('PRAGMA temp_store = MEMORY')
     this.db.exec(SCHEMA)
     this.statements = {
       get: this.db.prepare('SELECT mtime, size, parser, json FROM rollouts WHERE path = ?'),

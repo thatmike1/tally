@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { t3CodexThreads } from './codex-sessions'
 import { afterEach, describe, expect, it } from 'vitest'
 import { claudeThreadTitles, nativeThreads, otherThreads, segmentsOfTimes, statePath } from './t3'
+import { openReadOnly } from './sqlite'
 
 const temps: string[] = []
 
@@ -187,6 +188,8 @@ describe('V2 alongside imported history', () => {
     db.close()
     expect(otherThreads(0, 2000, path, 100)).toMatchObject([{ id: 't-1', project: 'tally', live: true, segments: [{ start: 50, end: 60 }, { start: 900, end: 1000 }] }])
     expect(otherThreads(0, 100, path)[0]?.segments).toEqual([{ start: 50, end: 60 }])
+    // a window after the switch still knows the thread began in the V1 table
+    expect(otherThreads(800, 2000, path)).toMatchObject([{ segments: [{ start: 900, end: 1000 }], began: 50 }])
     expect([...t3CodexThreads(path)]).toEqual([
       ['old-codex', { threadId: 't-1', title: 'same title', live: false }],
       ['new-codex', { threadId: 't-1', title: 'same title', live: true }],
@@ -200,5 +203,13 @@ describe('V2 alongside imported history', () => {
     db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('t-1', 'deleted', 'p-1', 'codex', null, iso(0), iso(100), iso(100))
     db.close()
     expect(otherThreads(0, 1000, path)).toEqual([])
+  })
+})
+
+describe('openReadOnly', () => {
+  it('sorts in memory rather than in a temp file on disk', () => {
+    const db = openReadOnly(stateDb([]))
+    expect(db.prepare('PRAGMA temp_store').get()).toEqual({ temp_store: 2 })
+    db.close()
   })
 })

@@ -10,6 +10,15 @@ describe('dayKey', () => {
     expect(dayKey(at('2026-09-10T23:30:00Z'))).toBe('2026-09-11')
     expect(dayKey(at('2026-09-10T21:59:00Z'))).toBe('2026-09-10')
   })
+
+  it('stays right minute by minute across both DST switches, remembered or not', () => {
+    const fresh = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Prague', year: 'numeric', month: '2-digit', day: '2-digit' })
+    for (const day of ['2026-03-28T20:00:00Z', '2026-10-24T20:00:00Z']) {
+      for (let t = at(day); t < at(day) + 2 * 86_400; t += 59) {
+        expect(dayKey(t)).toBe(fresh.format(new Date(t * 1000)))
+      }
+    }
+  })
 })
 
 describe('startOfDay', () => {
