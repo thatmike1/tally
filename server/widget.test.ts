@@ -103,6 +103,7 @@ describe('renderWidget', () => {
           effort: [],
           buckets: { in: 0, cw1h: 0, cw5m: 0, cr: 0, out: 0 },
           shortTitle: null,
+          family: null,
         },
         {
           sessionId: 'session-2',
@@ -126,6 +127,7 @@ describe('renderWidget', () => {
           effort: [],
           buckets: { in: 0, cw1h: 0, cw5m: 0, cr: 0, out: 0 },
           shortTitle: null,
+          family: null,
         },
       ],
     }

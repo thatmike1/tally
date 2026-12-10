@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { limitsLogPath, readSamples } from './samples'
-import { buildState } from './state'
+import { buildState, familyRanks } from './state'
+import type { SessionSplit } from './split'
 import { TranscriptIndex } from './transcript-index'
 import { projectsRoot, scan } from './transcripts'
 
@@ -262,5 +263,21 @@ describe('buildState frozen at a past instant', () => {
     const live = await buildState({ ...options, now: later.sampledAt, recordLook: false })
     expect(live.codex.usedPercent).toBe(56)
     expect(live.codex.sampledAt).toBe(later.sampledAt)
+  })
+})
+
+describe('familyRanks', () => {
+  const split = (sessionId: string, share: number) => ({ sessionId, share }) as SessionSplit
+  it('gives a thread and its delegates one colour, ranked by their summed share', () => {
+    const families = new Map([
+      ['a1', { id: 'fork', title: 'fork', lead: false }],
+      ['a2', { id: 'fork', title: 'fork', lead: false }],
+    ])
+    const ranks = familyRanks([[split('solo', 0.4), split('a1', 0.3), split('a2', 0.3)]], families)
+    expect([...ranks]).toEqual([['solo', 1], ['a1', 0], ['a2', 0]])
+  })
+  it('ranks per session when nothing is grouped, as before', () => {
+    const ranks = familyRanks([[split('f', 0.5)], [split('w', 0.6), split('f', 0.4)]], new Map())
+    expect([...ranks]).toEqual([['f', 0], ['w', 1]])
   })
 })

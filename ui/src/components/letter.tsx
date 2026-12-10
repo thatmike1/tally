@@ -3,6 +3,7 @@ import type { State } from '../api'
 import { ago, dayClock, days, hm, until } from '../format'
 import { codexRead, codexVerdict } from './codex'
 import { capital, clip, countWord, listOf, sentenceName, share } from './words'
+import { groupRows } from './groups'
 
 type MeterView = NonNullable<State['weekly']>
 
@@ -251,11 +252,10 @@ export function Letter({ state, frozen, focus }: { state: State; frozen: boolean
     }
   else verdict = { tone: 'mute', head: 'Too early to call.', rest: '' }
 
-  const rows: Named[] = week
-    ? (weekly && !weekly.crossedReset ? weekly.sessions : [])
-        .filter((row) => row.share > 0)
-        .map((row) => ({ name: sentenceName(row), share: row.share }))
-    : (state.split?.sessions ?? []).filter((row) => row.share > 0).map((row) => ({ name: sentenceName(row), share: row.share }))
+  // a T3 thread and its delegates are one name here, as they are one line in the ledger
+  const rows: Named[] = groupRows(
+    (week ? (weekly && !weekly.crossedReset ? weekly.sessions : []) : (state.split?.sessions ?? [])).filter((row) => row.share > 0),
+  ).map(({ row }) => ({ name: sentenceName(row), share: row.share }))
 
   return (
     <aside className="letter">

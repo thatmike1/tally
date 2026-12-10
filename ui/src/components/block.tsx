@@ -4,6 +4,7 @@ import { dayClock, hm, money, tokens } from '../format'
 import { sessionHref } from '../route'
 import { Ledger, Question, Strip, UsageTotals, type Column, type LedgerRow } from './ledger'
 import { MiniLane } from './when'
+import { groupRows, groupSubtitle, mergeSegments, type Entry } from './groups'
 import {
   USUAL_EFFORT,
   activeLabel,
@@ -62,12 +63,13 @@ function Effort({ row }: { row: SessionRow }) {
   )
 }
 
-function Tags({ row }: { row: SessionRow }) {
+function Tags({ row, sessions = 0 }: { row: SessionRow; sessions?: number }) {
   const models = realModels(row.models).map((one) => modelName(one.model))
   return (
     <>
       {models.join(' + ') || 'claude'}
       <Effort row={row} />
+      {sessions ? ` · ${plural(sessions, 'session')}` : ''}
       {row.subagents ? ` · ${plural(row.subagents, 'subagent')}` : ''}
       {row.live ? (
         <>
@@ -206,11 +208,30 @@ export function BlockSection({
     width: '118px',
   })
 
-  const ledgerRows: LedgerRow[] = rows.map((row) => {
-    const lane = lanes.get(row.sessionId)
-    const segments = (lane?.segments ?? []).filter((one) => one.end > from && one.start < to)
-    const active = lane ? activeWithin(segments, from, to) : null
-    const wk = weeklyById.get(row.sessionId) ?? null
+  // a thread's own numbers, the delegate members summed for a group line
+  const weekOf = (entry: Entry): { share: number; points: number | null } | null => {
+    const found = (entry.members.length ? entry.members : [entry.row])
+      .map((row) => weeklyById.get(row.sessionId))
+      .filter((row): row is SessionRow => row !== undefined)
+    if (!found.length) return null
+    return {
+      share: found.reduce((sum, row) => sum + row.share, 0),
+      points: found.some((row) => row.points === null) ? null : found.reduce((sum, row) => sum + row.points!, 0),
+    }
+  }
+  const segmentsOf = (entry: Entry) => {
+    const lists = (entry.members.length ? entry.members : [entry.row]).map((row) => lanes.get(row.sessionId)?.segments)
+    const known = lists.filter((one): one is NonNullable<typeof one> => one !== undefined)
+    return known.length ? mergeSegments(known) : null
+  }
+
+  const line = (entry: Entry): LedgerRow => {
+    const { row } = entry
+    const group = entry.members.length > 0
+    const laneSegments = segmentsOf(entry)
+    const segments = (laneSegments ?? []).filter((one) => one.end > from && one.start < to)
+    const active = laneSegments ? activeWithin(segments, from, to) : null
+    const wk = weekOf(entry)
     const name = rowName(row)
     const cells = [
       {
@@ -236,12 +257,13 @@ export function BlockSection({
         <div>
           {stretches.length ? (
             <p>
-              It worked {timesWord(stretches.length)} in this block
+              {group ? 'They' : 'It'} worked {timesWord(stretches.length)} in this block
               {stretches.length === 1 ? `, ${stretches[0]}` : `: ${listOf(stretches)}`},{' '}
               <span className="cmp">{activeLabel(active ?? 0)}</span> active in all.
             </p>
           ) : null}
           <p>
+            {group ? `${capital(countWord(entry.members.length))} sessions, ` : ''}
             {plural(row.requests, 'request')}
             {row.subagents ? `, some of them through ${plural(row.subagents, 'subagent')}` : ''}, {tokens(row.tokens)}{' '}
             tokens, {money(row.cost)} at list price. That is <span className="cmp">{share(row.share)}</span> of the
@@ -265,14 +287,15 @@ export function BlockSection({
               </>
             ) : null}
             .
-            {row.unpriced ? ' Some of its requests have no price row, so its cost and share are short by whatever those cost.' : ''}
+            {row.unpriced ? ` Some of ${group ? 'their' : 'its'} requests have no price row, so the cost and share are short by whatever those cost.` : ''}
+            {group ? ' Each of them is a line below, with its own share; the lines add up to this one.' : ''}
           </p>
           <Makeup row={row} />
-          <Links state={state} id={row.sessionId} frozen={frozen} />
+          {group ? null : <Links state={state} id={row.sessionId} frozen={frozen} />}
         </div>
-        {lane ? (
+        {laneSegments ? (
           <MiniLane
-            segments={lane.segments}
+            segments={laneSegments}
             from={block.start}
             to={block.resetsAt}
             now={frozen ? null : state.now}
@@ -281,14 +304,19 @@ export function BlockSection({
         ) : (
           <div className="foot">no activity on today’s lanes for this session</div>
         )}
+        {group ? (
+          <div className="group-more">
+            <Ledger first="session · model · effort" columns={columns} rows={entry.members.map((member) => line({ key: member.sessionId, row: member, members: [] }))} />
+          </div>
+        ) : null}
       </>
     )
     return {
-      key: row.sessionId,
+      key: entry.key,
       color: row.color,
       name,
-      tags: <Tags row={row} />,
-      subtitle: rowSubtitle(row),
+      tags: <Tags row={row} sessions={group ? entry.members.length : 0} />,
+      subtitle: group ? groupSubtitle(entry) : rowSubtitle(row),
       cells: [
         ...cells,
         { main: tokens(row.tokens), sub: plural(row.requests, 'request'), small: true },
@@ -307,11 +335,14 @@ export function BlockSection({
       ],
       more,
     }
-  })
+  }
+  const entries = groupRows(rows)
+  const ledgerRows: LedgerRow[] = entries.map(line)
 
-  const top = rows.slice(0, 2)
+  const top = entries.slice(0, 2).map((entry) => entry.row)
   const topShare = top.reduce((sum, row) => sum + row.share, 0)
   const count = rows.length
+  const grouped = entries.some((entry) => entry.members.length)
   const lead: ReactNode = !count ? (
     'Nothing on the Claude transcripts ran in this block yet.'
   ) : (
@@ -321,10 +352,11 @@ export function BlockSection({
         <>share the cost since {hm(split.from)}; the meter has not moved across a measured span yet.</>
       ) : (
         <>
-          {count === 1 ? 'owns' : 'share'} the {Math.round(delta)} points since {hm(split.from)}.
+          {count === 1 ? 'owns' : 'share'} the {Math.round(delta)} points since {hm(split.from)}
+          {grouped ? ', each agent a T3 thread delegated counted with that thread' : ''}.
         </>
       )}{' '}
-      {count >= 2 ? (
+      {top.length >= 2 ? (
         <>
           {sentenceName(top[0]!)} and {sentenceName(top[1]!)} took <b className="cmp">{share(topShare)}</b> between them.
         </>
@@ -340,14 +372,15 @@ export function BlockSection({
       aside={
         <div className="aside">
           Each session is listed once, with its share of the block and of the weekly movement {since} on the same
-          line. Open a row for its hours, its token mix and its links.
+          line; a T3 thread and the agents it delegated share one line, which opens to each of them. Open a row for
+          its hours, its token mix and its links.
         </div>
       }
     >
       <UsageTotals usage={split.usage} />
       <Strip
-        parts={rows.map((row) => ({
-          key: row.sessionId,
+        parts={entries.map(({ key, row }) => ({
+          key,
           share: row.share,
           color: row.color,
           tip: (
@@ -359,7 +392,7 @@ export function BlockSection({
           ),
         }))}
       />
-      {rows.length ? <Ledger first="session · model · effort" columns={columns} rows={ledgerRows} open={devOpen(rows.map((row) => row.sessionId))} /> : null}
+      {rows.length ? <Ledger first="session · model · effort" columns={columns} rows={ledgerRows} open={devOpen(entries.map((entry) => entry.key))} /> : null}
       <WeekLine state={state} weekMode={weekMode} onWeekMode={onWeekMode} fableHere={showFable} />
       <OtherAgents state={state} from={from} to={to} />
     </Question>
@@ -501,7 +534,9 @@ export function WeekSection({ state, frozen }: { state: State; frozen: boolean }
     })
   }
   columns.push({ head: 'tokens', width: '104px' }, { head: 'list cost', width: '100px' }, { head: 'when', width: '150px' })
-  const ledgerRows: LedgerRow[] = rows.map((row) => {
+  const line = (entry: Entry): LedgerRow => {
+    const { row } = entry
+    const group = entry.members.length > 0
     const cells = [
       {
         main: <span className="cmp">{share(row.share)}</span>,
@@ -515,11 +550,11 @@ export function WeekSection({ state, frozen }: { state: State; frozen: boolean }
       })
     }
     return {
-      key: row.sessionId,
+      key: entry.key,
       color: row.color,
       name: rowName(row),
-      tags: <Tags row={row} />,
-      subtitle: rowSubtitle(row),
+      tags: <Tags row={row} sessions={group ? entry.members.length : 0} />,
+      subtitle: group ? groupSubtitle(entry) : rowSubtitle(row),
       cells: [
         ...cells,
         { main: tokens(row.tokens), sub: plural(row.requests, 'request'), small: true },
@@ -530,7 +565,8 @@ export function WeekSection({ state, frozen }: { state: State; frozen: boolean }
         <>
           <div>
             <p>
-              It ran from {dayClock(row.start)} to {dayClock(row.end)}: {plural(row.requests, 'request')}
+              {group ? `${capital(countWord(entry.members.length))} sessions ran` : 'It ran'} from {dayClock(row.start)} to{' '}
+              {dayClock(row.end)}: {plural(row.requests, 'request')}
               {row.subagents ? ` through ${plural(row.subagents, 'subagent')} as well as the main thread` : ''},{' '}
               {tokens(row.tokens)} tokens, {money(row.cost)} at list price. That is{' '}
               <span className="cmp">{share(row.share)}</span> of the week’s weekly movement
@@ -539,16 +575,23 @@ export function WeekSection({ state, frozen }: { state: State; frozen: boolean }
                   , about <span className="cmp">{points(row.points)}</span> points
                 </>
               )}
-              .
+              .{group ? ' Each of them is a line below, with its own share; the lines add up to this one.' : ''}
             </p>
             <Makeup row={row} />
-            <Links state={state} id={row.sessionId} frozen={frozen} />
+            {group ? null : <Links state={state} id={row.sessionId} frozen={frozen} />}
           </div>
+          {group ? (
+            <div className="group-more">
+              <Ledger first="session · model · effort" columns={columns} rows={entry.members.map((member) => line({ key: member.sessionId, row: member, members: [] }))} />
+            </div>
+          ) : null}
         </>
       ),
     }
-  })
-  const top = rows.slice(0, 2)
+  }
+  const entries = groupRows(rows)
+  const ledgerRows: LedgerRow[] = entries.map(line)
+  const top = entries.slice(0, 2).map((entry) => entry.row)
   return (
     <Question
       id="q-week"
@@ -569,8 +612,8 @@ export function WeekSection({ state, frozen }: { state: State; frozen: boolean }
     >
       <UsageTotals usage={weekly.usage} />
       <Strip
-        parts={rows.map((row) => ({
-          key: row.sessionId,
+        parts={entries.map(({ key, row }) => ({
+          key,
           share: row.share,
           color: row.color,
           tip: (

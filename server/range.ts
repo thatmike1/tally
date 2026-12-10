@@ -23,8 +23,8 @@ import {
   type Reading,
   type SessionSplit,
 } from './split'
-import { sessionRow, type RowContext, type SessionRow } from './state'
-import { claudeThreadTitles, otherThreads, statePath } from './t3'
+import { familyRanks, sessionRow, type RowContext, type SessionRow } from './state'
+import { claudeThreadFamilies, claudeThreadTitles, nativeThreads, otherThreads, statePath } from './t3'
 import type { TranscriptIndex } from './transcript-index'
 import { projectsRoot, scan, type RequestRecord, type SessionMeta } from './transcripts'
 import type { SplitUsage } from './usage'
@@ -316,12 +316,12 @@ export async function rangeSplit(from: number, to: number, options: RangeOptions
       )
     : null
 
-  const context: RowContext = { now, sessions, shortTitles: claudeThreadTitles(statePath(home)), fable }
+  const natives = nativeThreads('claudeAgent', statePath(home))
+  const families = claudeThreadFamilies(statePath(home), natives)
+  const context: RowContext = { now, sessions, shortTitles: claudeThreadTitles(statePath(home), natives), families, fable }
   // the week sections rank by Fable share, then weekly share, as the state's week split does
-  const weekRank = new Map<string, number>()
-  for (const row of [...(fable?.sessions ?? []), ...weekly.sessions]) {
-    if (!weekRank.has(row.sessionId)) weekRank.set(row.sessionId, weekRank.size)
-  }
+  const weekRank = familyRanks([fable?.sessions ?? [], weekly.sessions], families)
+  const fiveRank = familyRanks([fiveHour.sessions], families)
   const ranked = (raw: RawRangeSplit, rank: (row: SessionSplit, i: number) => number): RangeMeterSplit => ({
     ...raw,
     sessions: raw.sessions.map((row, i) => sessionRow(row, rank(row, i), context)),
@@ -333,7 +333,7 @@ export async function rangeSplit(from: number, to: number, options: RangeOptions
     caveat: RANGE_CAVEAT,
     weekCaveat: WEEK_CAVEAT,
     index: progressOf(index),
-    fiveHour: ranked(fiveHour, (_, i) => i),
+    fiveHour: ranked(fiveHour, (row) => fiveRank.get(row.sessionId)!),
     weekly: ranked(weekly, (row) => weekRank.get(row.sessionId)!),
     fable: fable && fableName ? { ...ranked(fable, (row) => weekRank.get(row.sessionId)!), model: fableName } : null,
   }

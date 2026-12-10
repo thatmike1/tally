@@ -296,8 +296,89 @@ export function nativeThreads(provider: string, path = statePath()): Map<string,
 }
 
 /** t3 titles for every recorded Claude session, before and after handoffs */
-export function claudeThreadTitles(path = statePath()): Map<string, string> {
-  return new Map([...nativeThreads('claudeAgent', path)]
+export function claudeThreadTitles(
+  path = statePath(),
+  natives: Map<string, NativeThread> = nativeThreads('claudeAgent', path),
+): Map<string, string> {
+  return new Map([...natives]
     .filter(([, thread]) => thread.title)
     .map(([id, thread]) => [id, thread.title]))
+}
+
+/** the T3 thread a group of sessions is named after: the one at the top of a delegate chain */
+export interface ThreadFamily {
+  id: string
+  title: string
+  /** this session is the top-level thread's own, not a delegate's */
+  lead: boolean
+}
+
+/**
+ * the top-level T3 thread each Claude session works under.
+ *
+ * T3 runs a `delegate_task` child as a thread of its own, so its Claude session
+ * is a transcript of its own, not a `subagents/` file of the parent's, and the
+ * split lists it as a separate session. T3 records the link in the child's
+ * `lineage` (`relationshipToParent = 'subagent'`, `parentThreadId`); following
+ * it up to a thread that has no such parent finds the thread the work belongs
+ * to, children of children included.
+ *
+ * only delegate links are followed. a thread launched by another as a new
+ * top-level thread, or forked from one, is work of its own and keeps its own
+ * row; following those would fold every thread a day helper starts into it.
+ * the V1 `agent_thread_parents` table recorded exactly those launches, so it is
+ * not read either.
+ */
+export function claudeThreadFamilies(
+  path = statePath(),
+  natives: Map<string, NativeThread> = nativeThreads('claudeAgent', path),
+): Map<string, ThreadFamily> {
+  const out = new Map<string, ThreadFamily>()
+  if (!natives.size) return out
+  const parents = new Map<string, string>()
+  const titles = new Map<string, string>()
+  let db: DatabaseSync
+  try {
+    db = openReadOnly(path)
+  } catch {
+    return out
+  }
+  try {
+    if (hasTable(db, 'orchestration_v2_projection_threads')) {
+      const rows = db.prepare(`
+        SELECT thread_id AS id, title,
+               CASE WHEN json_valid(payload_json)
+                     AND json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                    THEN json_extract(payload_json, '$.lineage.parentThreadId') END AS parent
+          FROM orchestration_v2_projection_threads
+      `).all()
+      for (const row of rows) {
+        const id = String(row.id)
+        titles.set(id, String(row.title ?? '').trim())
+        if (typeof row.parent === 'string' && row.parent && row.parent !== id) parents.set(id, row.parent)
+      }
+    }
+  } catch {
+    // a db without the lineage column groups nothing; every session keeps its own row
+  } finally {
+    db.close()
+  }
+  const roots = new Map<string, string>()
+  const rootOf = (thread: string): string => {
+    const known = roots.get(thread)
+    if (known) return known
+    let at = thread
+    const seen = new Set([at])
+    for (let next = parents.get(at); next && !seen.has(next); next = parents.get(at)) {
+      at = next
+      seen.add(at)
+    }
+    roots.set(thread, at)
+    return at
+  }
+  for (const [session, thread] of natives) {
+    const root = rootOf(thread.threadId)
+    out.set(session, { id: root, title: titles.get(root) || thread.title, lead: root === thread.threadId })
+  }
+  return out
 }
