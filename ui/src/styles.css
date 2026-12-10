@@ -644,7 +644,35 @@ button.link:hover {
   max-width: 30em;
 }
 
-.who-name {
+.share-list {
+  margin: 8px 0;
+  min-width: 0;
+}
+
+.share-label {
+  color: var(--faint);
+  font-size: 13.5px;
+}
+
+.share-list ul,
+.activity-ranges {
+  list-style: none;
+  padding: 0;
+  margin: 2px 0 0;
+}
+
+.share-list li,
+.block-costs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  column-gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.share-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--fg);
   font-weight: 600;
 }
@@ -870,6 +898,23 @@ a.mline:hover .mp {
   line-height: 1.5;
   color: var(--soft);
   margin-top: 3px;
+}
+
+.block-costs {
+  font-size: 14.5px;
+  line-height: 1.4;
+  margin: 3px 0 0;
+  color: var(--soft);
+}
+
+.block-costs dd {
+  margin: 0;
+  text-align: right;
+}
+
+.blk .block-cost-note {
+  font-size: 13.5px;
+  color: var(--faint);
 }
 
 .answer a.blk:hover .bt {
@@ -1121,6 +1166,23 @@ button.row-line:hover .pm {
   color: var(--soft);
 }
 
+.activity-detail p {
+  margin-bottom: 2px;
+}
+
+.activity-ranges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  color: var(--soft);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-ranges li {
+  white-space: nowrap;
+}
+
 .links {
   display: flex;
   gap: 22px;
@@ -1158,6 +1220,10 @@ button.row-line:hover .pm {
   align-items: baseline;
   justify-content: space-between;
   color: var(--soft);
+}
+
+.weekline-readings > span {
+  display: block;
 }
 
 .weekline b {

@@ -2,14 +2,15 @@ import type { ReactNode } from 'react'
 import type { State } from '../api'
 import { ago, dayClock, days, hm, until } from '../format'
 import { codexRead, codexVerdict } from './codex'
-import { capital, clip, countWord, listOf, sentenceName, share } from './words'
+import { countWord, sentenceName } from './words'
+import { ShareList } from './share-list'
 import { groupRows } from './groups'
 
 type MeterView = NonNullable<State['weekly']>
 
 /**
  * the left panel: the answer, written down. the 5-hour number, its verdict and
- * one computed sentence naming what ate the block; weekly and Fable as verdict
+ * a list of the largest shares of the block; weekly and Fable as verdict
  * lines; Codex as a second, smaller answer of its own. provenance signs off at
  * the bottom, never above the answer.
  */
@@ -28,45 +29,6 @@ function dateline(t: number): string {
 /** scroll to a section without touching the hash, which is the router */
 function jump(id: string) {
   document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
-
-interface Named {
-  name: string
-  share: number
-}
-
-/** `A ate 41% of it, B 27%. C, D and E split the other 32%.` */
-function AteSentence({ rows, what }: { rows: Named[]; what: string }) {
-  const [first, second, ...others] = rows
-  if (!first) return <>Nothing on the Claude transcripts ran in {what} yet.</>
-  const rest = [...others]
-  const pair = second && second.share >= 0.12
-  if (second && !pair) rest.unshift(second)
-  const restShare = rest.reduce((sum, row) => sum + row.share, 0)
-  return (
-    <>
-      <b className="who-name">{first.name}</b> ate <b className="cmp">{share(first.share)}</b> of {what}
-      {pair ? (
-        <>
-          , <b className="who-name">{second.name}</b> <b className="cmp">{share(second.share)}</b>
-        </>
-      ) : null}
-      .{' '}
-      {rest.length === 1 ? (
-        <>
-          {rest[0]!.name} took the other <span className="cmp">{share(restShare)}</span>.
-        </>
-      ) : rest.length > 1 && rest.length <= 3 ? (
-        <>
-          {listOf(rest.map((row) => row.name))} split the other <span className="cmp">{share(restShare)}</span>.
-        </>
-      ) : rest.length > 3 ? (
-        <>
-          {capital(countWord(rest.length))} smaller sessions split the other <span className="cmp">{share(restShare)}</span>.
-        </>
-      ) : null}
-    </>
-  )
 }
 
 function toneOf(phrase: string): string {
@@ -140,7 +102,6 @@ function CodexLetter({ state, frozen }: { state: State; frozen: boolean }) {
   }
   const verdict = codexVerdict(codex)
   const threads = (codex.split?.threads ?? []).filter((thread) => thread.credits > 0)
-  const [first, second] = threads
   return (
     <div className="cx-letter">
       <div className="cx-label">codex · this week</div>
@@ -159,19 +120,16 @@ function CodexLetter({ state, frozen }: { state: State; frozen: boolean }) {
           </div>
         </div>
       </div>
-      {first ? (
-        <p className="cx-body">
-          <b className="who-name">{clip(first.title, 48)}</b> ate <b className="cmp">{share(first.share)}</b> of it
-          {second ? (
-            <>
-              , <b className="who-name">{clip(second.title, 48)}</b> <b className="cmp">{share(second.share)}</b>
-            </>
-          ) : null}
-          .{' '}
+      {threads.length ? (
+        <div className="cx-body">
+          <ShareList
+            label="Share of the Codex week"
+            rows={threads.slice(0, 2).map((thread) => ({ key: thread.id, name: thread.title, share: thread.share }))}
+          />
           <button type="button" className="link" onClick={() => jump('q-codex')}>
             the codex ledger ↓
           </button>
-        </p>
+        </div>
       ) : null}
     </div>
   )
@@ -253,9 +211,20 @@ export function Letter({ state, frozen, focus }: { state: State; frozen: boolean
   else verdict = { tone: 'mute', head: 'Too early to call.', rest: '' }
 
   // a T3 thread and its delegates are one name here, as they are one line in the ledger
-  const rows: Named[] = groupRows(
+  const rows = groupRows(
     (week ? (weekly && !weekly.crossedReset ? weekly.sessions : []) : (state.split?.sessions ?? [])).filter((row) => row.share > 0),
-  ).map(({ row }) => ({ name: sentenceName(row), share: row.share }))
+  ).map(({ key, row }) => ({ key, name: sentenceName(row), share: row.share }))
+  const shares = rows.slice(0, 2)
+  const rest = rows.slice(shares.length)
+  if (rest.length === 1) shares.push(rest[0]!)
+  else if (rest.length) {
+    shares.push({
+      key: 'other',
+      name: `${rest.length} other entries`,
+      share: rest.reduce((sum, row) => sum + row.share, 0),
+    })
+  }
+  const shareScope = week ? 'the weekly movement' : five.ended && !frozen ? 'the last block' : 'this block'
 
   return (
     <aside className="letter">
@@ -274,9 +243,9 @@ export function Letter({ state, frozen, focus }: { state: State; frozen: boolean
       <p className="verdict">
         <span className={verdict.tone}>{verdict.head}</span> <span className="rest">{verdict.rest}</span>
       </p>
-      <p className="body">
-        <AteSentence rows={rows} what={week ? 'the weekly movement' : five.ended && !frozen ? 'the last block' : 'it'} />
-      </p>
+      <div className="body">
+        {shares.length ? <ShareList label={`Share of ${shareScope}`} rows={shares} /> : `No Claude sessions in ${shareScope}.`}
+      </div>
       <div className="meters">
         {week ? (
           <MeterLine

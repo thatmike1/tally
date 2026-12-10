@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionRow } from '../api'
-import { groupRows, groupSubtitle, mergeSegments } from './groups'
+import { displayStretches, groupRows, groupSubtitle, mergeSegments } from './groups'
 
 function row(id: string, share: number, family: SessionRow['family'], extra: Partial<SessionRow> = {}): SessionRow {
   return {
@@ -56,5 +56,26 @@ describe('mergeSegments', () => {
       { start: 0, end: 150, cost: 2, requests: 2, agents: 1 },
       { start: 300, end: 400, cost: 1, requests: 1, agents: 0 },
     ])
+  })
+})
+
+
+describe('displayStretches', () => {
+  it('joins overlapping stretches and gaps of at most a minute, clipping to the selected block', () => {
+    const segments = [
+      { start: 361, end: 500 },
+      { start: 260, end: 300 },
+      { start: 10, end: 100 },
+      { start: 90, end: 200 },
+      { start: 490, end: 505 },
+      { start: 600, end: 660 },
+    ]
+    expect(displayStretches(segments, 20, 480)).toEqual([{ start: 20, end: 300 }, { start: 361, end: 480 }])
+    expect(segments[2]).toEqual({ start: 10, end: 100 })
+  })
+
+  it('keeps a single-request stretch', () => {
+    expect(displayStretches([{ start: 42, end: 42 }], 10, 50)).toEqual([{ start: 42, end: 42 }])
+    expect(displayStretches([], 10, 50)).toEqual([])
   })
 })

@@ -251,7 +251,10 @@ function TimelineBody({ state, history, codexWindows, tick, from, to, initialVie
     const shown = (lanesData?.lanes ?? []).filter((lane) => touches(lane, view) || touches(lane, sel))
     return buildGroups(shown, split.data, sel, state.codex.split?.threads ?? [])
   }, [lanesData, split.data, sel.from, sel.to, state.codex.split, view.from, view.to])
-  const rowById = useMemo(() => new Map(groups.flatMap((g) => g.rows.map((row) => [row.id, row] as const))), [groups])
+  const rowById = useMemo(() => {
+    const rows = groups.flatMap((group) => group.rows.flatMap((row) => [row, ...row.members]))
+    return new Map(rows.map((row) => [row.id, row]))
+  }, [groups])
 
   const go = (range: Span | null) => {
     if (!range || (Math.abs(range.from - currentBlock.from) < 90 && range.to >= now - 150 && running)) {

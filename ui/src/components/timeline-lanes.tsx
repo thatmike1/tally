@@ -1,12 +1,14 @@
-// the session lanes under the chart: one row per session grouped by project,
+// the session lanes under the chart: one line per thread or session, grouped by project,
 // its share of the range big on the left, its activity on the shared axis in
 // the middle, and its numbers on the right in the today ledger's styling.
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { agentsview, type Lane, type RangeSplit, type SessionRow, type State } from '../api'
 import { duration, hm, labelOn, money, projectName, tokens } from '../format'
 import { sessionHref } from '../route'
+import { groupRows, groupSubtitle, mergeRows, mergeSegments } from './groups'
 import { xOf } from './timeline-chart'
 import type { PlotHandlers } from './timeline-pointer'
+import { Tip } from './tip'
 import { activeIn, approxPoints, modelName, reachIn, realModels, share, type Detail, type Span, type Tick } from './timeline-util'
 
 export type CodexThread = NonNullable<State['codex']['split']>['threads'][number]
@@ -16,8 +18,7 @@ export interface RowModel {
   /** `claude`, or T3's provider name: `codex`, `antigravity`, `opencode` */
   kind: string
   title: string
-  /** the first thing typed into the session, when a T3 title is shown instead */
-  firstLine: string | null
+  groupLabel?: string
   project: string
   lane: Lane | null
   five: SessionRow | null
@@ -29,6 +30,7 @@ export interface RowModel {
   /** did anything in this session land in the range */
   touched: boolean
   codex: CodexThread | null
+  members: RowModel[]
 }
 
 export interface Group {
@@ -52,7 +54,12 @@ function spans(lane: Lane | null): Span[] {
  * for a Codex thread its part of this Codex week. grouped by project, the
  * groups ranked by how much of the range they ate.
  */
-export function buildGroups(lanes: Lane[], split: RangeSplit | null, range: Span, codex: CodexThread[]): Group[] {
+export function buildGroups(
+  lanes: Lane[],
+  split: Record<'fiveHour' | 'weekly', { sessions: SessionRow[] }> | null,
+  range: Span,
+  codex: CodexThread[],
+): Group[] {
   const byLane = new Map(lanes.map((lane) => [lane.id, lane]))
   const paths = new Map(lanes.map((lane) => [encoded(lane.project), lane.project]))
   const weekly = new Map((split?.weekly.sessions ?? []).map((row) => [row.sessionId, row]))
@@ -61,16 +68,12 @@ export function buildGroups(lanes: Lane[], split: RangeSplit | null, range: Span
   const rows: RowModel[] = []
   const seen = new Set<string>()
 
-  for (const five of split?.fiveHour.sessions ?? []) {
-    const lane = byLane.get(five.sessionId) ?? null
+  const claudeRow = (five: SessionRow, lane: Lane | null): RowModel => {
     const segments = spans(lane)
-    const title = five.shortTitle ?? lane?.shortTitle ?? five.title ?? lane?.title ?? five.sessionId.slice(0, 8)
-    const raw = five.title ?? lane?.title ?? null
-    rows.push({
+    return {
       id: five.sessionId,
       kind: 'claude',
-      title,
-      firstLine: raw && raw !== title ? raw : null,
+      title: five.shortTitle ?? lane?.shortTitle ?? five.title ?? lane?.title ?? five.sessionId.slice(0, 8),
       project: projectName(lane?.project ?? paths.get(five.project) ?? five.project),
       lane,
       five,
@@ -80,8 +83,48 @@ export function buildGroups(lanes: Lane[], split: RangeSplit | null, range: Span
       reach: reachIn(segments, range) ?? { from: Math.max(five.start, range.from), to: Math.min(five.end, range.to) },
       touched: true,
       codex: null,
+      members: [],
+    }
+  }
+
+  for (const entry of groupRows(split?.fiveHour.sessions ?? [])) {
+    if (!entry.members.length) {
+      rows.push(claudeRow(entry.row, byLane.get(entry.row.sessionId) ?? null))
+      seen.add(entry.row.sessionId)
+      continue
+    }
+    const members = entry.members.map((row) => claudeRow(row, byLane.get(row.sessionId) ?? null))
+    for (const member of members) seen.add(member.id)
+    const lead = members.find((member) => member.five?.family?.lead) ?? members[0]!
+    const memberLanes = members.flatMap((member) => member.lane ? [member.lane] : [])
+    const segments = mergeSegments(memberLanes.map((lane) => lane.segments))
+    const { row } = entry
+    const lane: Lane | null = memberLanes.length
+      ? {
+          id: entry.key,
+          kind: 'claude',
+          title: row.shortTitle ?? lead.title,
+          shortTitle: row.shortTitle,
+          project: lead.lane?.project ?? lead.project,
+          start: segments[0]?.start ?? row.start,
+          end: segments.at(-1)?.end ?? row.end,
+          live: row.live,
+          cost: memberLanes.reduce((sum, lane) => sum + (lane.cost ?? 0), 0),
+          tokens: memberLanes.reduce((sum, lane) => sum + (lane.tokens ?? 0), 0),
+          requests: memberLanes.reduce((sum, lane) => sum + lane.requests, 0),
+          agents: memberLanes.reduce((sum, lane) => sum + lane.agents, 0),
+          segments,
+        }
+      : null
+    const weeklyMembers = members.flatMap((member) => member.weekly ? [member.weekly] : [])
+    rows.push({
+      ...claudeRow(row, lane),
+      id: entry.key,
+      project: lead.project,
+      weekly: weeklyMembers.length ? mergeRows(weeklyMembers) : null,
+      groupLabel: groupSubtitle(entry),
+      members,
     })
-    seen.add(five.sessionId)
   }
   for (const lane of lanes) {
     if (seen.has(lane.id)) continue
@@ -93,7 +136,6 @@ export function buildGroups(lanes: Lane[], split: RangeSplit | null, range: Span
       id: lane.id,
       kind: lane.kind,
       title,
-      firstLine: lane.shortTitle && lane.title !== lane.shortTitle ? lane.title : null,
       project: projectName(lane.project),
       lane,
       five: null,
@@ -104,6 +146,7 @@ export function buildGroups(lanes: Lane[], split: RangeSplit | null, range: Span
       // a Claude session with no request in the range is idle, whatever its lane shows
       touched: !claude && reach !== null,
       codex: claude ? null : (codexByT3.get(lane.id) ?? null),
+      members: [],
     })
   }
 
@@ -328,20 +371,24 @@ const IDLE_SHOWN = 12
 
 export function Lanes(props: LanesProps) {
   const [showIdle, setShowIdle] = useState(false)
+  const [openFamilies, setOpenFamilies] = useState<ReadonlySet<string>>(new Set())
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set())
   const idleCount = props.groups.reduce((n, g) => n + g.rows.filter((row) => !row.touched).length, 0)
   const foldIdle = idleCount > IDLE_SHOWN && !showIdle
-  const maxRate = Math.max(
+  const maxRate = useMemo(() => Math.max(
     0,
-    ...props.groups.flatMap((g) => g.rows.flatMap((row) => (row.lane?.kind === 'claude' ? row.lane.segments.map(segmentRate) : []))),
-  )
+    ...props.groups.flatMap(({ rows }) => rows.flatMap((row) =>
+      [row, ...row.members].flatMap(({ lane }) => lane?.kind === 'claude' ? lane.segments.map(segmentRate) : []),
+    )),
+  ), [props.groups])
 
   const groups = props.groups
     .map((group) => {
       const rows = foldIdle ? group.rows.filter((row) => row.touched) : group.rows
       const open = openGroups.has(group.project)
       const hidden = open || rows.length <= GROUP_SHOWN + 2 ? 0 : rows.length - GROUP_SHOWN
-      return { ...group, total: rows.length, hidden, rows: hidden ? rows.slice(0, GROUP_SHOWN) : rows }
+      const total = rows.reduce((count, row) => count + (row.members.length || 1), 0)
+      return { ...group, total, hidden, rows: hidden ? rows.slice(0, GROUP_SHOWN) : rows }
     })
     .filter((group) => group.rows.length)
   const toggleGroup = (project: string) =>
@@ -351,6 +398,95 @@ export function Lanes(props: LanesProps) {
       else next.add(project)
       return next
     })
+
+  const renderRow = (row: RowModel) => {
+    const link = row.kind === 'claude' && !row.members.length ? agentsview(props.state.agentsviewUrl, row.id) : null
+    const effort = row.five ? effortLine(row.five) : null
+    const hot = props.hotLane === row.id
+    const family = row.members.length > 0
+    const expanded = openFamilies.has(row.id)
+    const toggle = () => setOpenFamilies((current) => {
+      const next = new Set(current)
+      if (next.has(row.id)) next.delete(row.id)
+      else next.add(row.id)
+      return next
+    })
+    return (
+      <div className={`tl-grid-row tl-row${row.touched ? '' : ' tl-row-idle'}${hot ? ' tl-row-hot' : ''}`}>
+        <div className="tl-who">
+          <span className="tl-share">
+            {row.five ? (
+              <>
+                <span className="tl-share-main">{share(row.five.share)}</span>
+                <span className="tl-share-sub">
+                  {row.five.points === null ? 'not measured' : `${approxPoints(row.five.points)} pts`}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="tl-share-main tl-faint">–</span>
+                <span className="tl-share-sub">{row.kind === 'claude' ? 'idle' : row.kind}</span>
+              </>
+            )}
+          </span>
+          <span className="tl-chip" style={{ background: row.color }} />
+          <span className="tl-names">
+            {family ? (
+              <button type="button" className="tl-nick-link tl-family-toggle" aria-expanded={expanded} onClick={toggle}>
+                <span aria-hidden="true">{expanded ? '−' : '+'}</span>
+                <Tip tip={row.title}>{row.title}</Tip>
+              </button>
+            ) : (
+              <a href={sessionHref(row.id)} className="tl-nick-link">
+                {row.title}
+              </a>
+            )}
+            <span className="tl-tags">
+              {row.five ? (
+                <>
+                  {row.groupLabel ? <span>{row.groupLabel}</span> : null}
+                  <span className="tl-tag-model">{modelsLine(row.five)}</span>
+                  {effort ? <span className="tl-tag-effort">{effort} effort</span> : null}
+                  {row.five.subagents ? (
+                    <span>
+                      {row.five.subagents} subagent{row.five.subagents === 1 ? '' : 's'}
+                    </span>
+                  ) : null}
+                </>
+              ) : row.kind !== 'claude' ? (
+                <span className="tl-tag-model">
+                  {row.kind}
+                  {row.codex?.models.length ? ` · ${row.codex.models.map(modelName).join(' + ')}` : ''}
+                </span>
+              ) : (
+                <span>no requests in this range</span>
+              )}
+              {row.five?.live || (!row.five && row.lane?.live) ? <span className="tl-live">live</span> : null}
+              {link ? (
+                <a href={link} target="_blank" rel="noreferrer" className="tl-transcript">
+                  transcript ↗
+                </a>
+              ) : null}
+            </span>
+          </span>
+        </div>
+        <LaneTrack
+          lane={row.lane}
+          color={row.color}
+          view={props.view}
+          width={props.width}
+          detail={props.detail}
+          ticks={props.ticks}
+          sel={props.sel}
+          brush={props.brush}
+          hoverT={props.hoverT}
+          maxRate={maxRate}
+          handlers={props.handlers(row.id)}
+        />
+        <Rail row={row} split={props.split} />
+      </div>
+    )
+  }
 
   if (!groups.length) {
     return (
@@ -377,83 +513,21 @@ export function Lanes(props: LanesProps) {
             <div />
             <div />
           </div>
-          {group.rows.map((row) => {
-            const link = row.kind === 'claude' ? agentsview(props.state.agentsviewUrl, row.id) : null
-            const effort = row.five ? effortLine(row.five) : null
-            const hot = props.hotLane === row.id
-            return (
-              <div key={row.id} className={`tl-grid-row tl-row${row.touched ? '' : ' tl-row-idle'}${hot ? ' tl-row-hot' : ''}`}>
-                <div className="tl-who">
-                  <span className="tl-share">
-                    {row.five ? (
-                      <>
-                        <span className="tl-share-main">{share(row.five.share)}</span>
-                        <span className="tl-share-sub">
-                          {row.five.points === null ? 'not measured' : `${approxPoints(row.five.points)} pts`}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="tl-share-main tl-faint">–</span>
-                        <span className="tl-share-sub">{row.kind === 'claude' ? 'idle' : row.kind}</span>
-                      </>
-                    )}
-                  </span>
-                  <span className="tl-chip" style={{ background: row.color }} />
-                  <span className="tl-names">
-                    <a href={sessionHref(row.id)} className="tl-nick-link">
-                      {row.title}
-                    </a>
-                    <span className="tl-tags">
-                      {row.five ? (
-                        <>
-                          <span className="tl-tag-model">{modelsLine(row.five)}</span>
-                          {effort ? <span className="tl-tag-effort">{effort} effort</span> : null}
-                          {row.five.subagents ? (
-                            <span>
-                              {row.five.subagents} subagent{row.five.subagents === 1 ? '' : 's'}
-                            </span>
-                          ) : null}
-                        </>
-                      ) : row.kind !== 'claude' ? (
-                        <span className="tl-tag-model">
-                          {row.kind}
-                          {row.codex?.models.length ? ` · ${row.codex.models.map(modelName).join(' + ')}` : ''}
-                        </span>
-                      ) : (
-                        <span>no requests in this range</span>
-                      )}
-                      {row.five?.live || (!row.five && row.lane?.live) ? <span className="tl-live">live</span> : null}
-                      {link ? (
-                        <a href={link} target="_blank" rel="noreferrer" className="tl-transcript">
-                          transcript ↗
-                        </a>
-                      ) : null}
-                    </span>
-                  </span>
+          {group.rows.map((row) => (
+            <div key={row.id}>
+              {renderRow(row)}
+              {openFamilies.has(row.id) && row.members.length > 0 ? (
+                <div className="tl-family-members">
+                  {row.members.map((member) => <div key={member.id}>{renderRow(member)}</div>)}
                 </div>
-                <LaneTrack
-                  lane={row.lane}
-                  color={row.color}
-                  view={props.view}
-                  width={props.width}
-                  detail={props.detail}
-                  ticks={props.ticks}
-                  sel={props.sel}
-                  brush={props.brush}
-                  hoverT={props.hoverT}
-                  maxRate={maxRate}
-                  handlers={props.handlers(row.id)}
-                />
-                <Rail row={row} split={props.split} />
-              </div>
-            )
-          })}
+              ) : null}
+            </div>
+          ))}
           {group.hidden || openGroups.has(group.project) ? (
             <div className="tl-grid-row tl-fold">
               <div />
               <button className="tl-link" onClick={() => toggleGroup(group.project)}>
-                {group.hidden ? `+ ${group.hidden} more sessions in ${group.project}` : `fold ${group.project} back to its top ${GROUP_SHOWN}`}
+                {group.hidden ? `+ ${group.hidden} more rows in ${group.project}` : `fold ${group.project} back to its top ${GROUP_SHOWN}`}
               </button>
               <div />
             </div>
@@ -473,14 +547,14 @@ export function Lanes(props: LanesProps) {
   )
 }
 
-/** the stacked share of the range's 5-hour movement, one piece per session, in the lanes' colours */
+/** the stacked share of the range's 5-hour movement in the lanes' colours */
 export function ShareStrip({ rows }: { rows: SessionRow[] }) {
-  const shown = rows.filter((row) => row.share > 0)
+  const shown = useMemo(() => groupRows(rows).filter(({ row }) => row.share > 0), [rows])
   return (
     <div className="tl-share-strip">
-      {shown.map((row) => (
+      {shown.map(({ key, row }) => (
         <span
-          key={row.sessionId}
+          key={key}
           style={{ flexBasis: `${(row.share * 100).toFixed(2)}%`, background: row.color, color: labelOn(row.color) }}
         >
           {row.share > 0.07 ? share(row.share) : ''}

@@ -2,9 +2,10 @@ import type { ReactNode } from 'react'
 import { agentsview, type SessionRow, type State, type WeekMode } from '../api'
 import { dayClock, hm, money, tokens } from '../format'
 import { sessionHref } from '../route'
+import { displayStretches, groupRows, groupSubtitle, mergeSegments, type Entry } from './groups'
 import { Ledger, Question, Strip, UsageTotals, type Column, type LedgerRow } from './ledger'
+import { ShareList } from './share-list'
 import { MiniLane } from './when'
-import { groupRows, groupSubtitle, mergeSegments, type Entry } from './groups'
 import {
   USUAL_EFFORT,
   activeLabel,
@@ -22,7 +23,6 @@ import {
   rowSubtitle,
   sentenceName,
   share,
-  timesWord,
 } from './words'
 
 type WeekSplit = NonNullable<State['week']['weekly']>
@@ -96,13 +96,22 @@ function Links({ state, id, frozen }: { state: State; id: string; frozen: boolea
   )
 }
 
-/** what a row is made of: its models, its effort levels and its tokens by kind */
-function Makeup({ row }: { row: SessionRow }) {
+/** usage and its attribution, followed by the request and token breakdown */
+function UsageDetail({ row, sessions, children }: { row: SessionRow; sessions: number; children: ReactNode }) {
   const models = realModels(row.models)
   const levels = row.effort
   const { buckets } = row
   return (
     <dl className="kv">
+      <dt>list cost</dt>
+      <dd>{money(row.cost)}{row.unpriced ? ' (priced requests only)' : ''}</dd>
+      <dt>usage</dt>
+      <dd>
+        {sessions ? `${plural(sessions, 'session')} · ` : ''}
+        {plural(row.requests, 'request')} · {tokens(row.tokens)} tokens
+        {row.subagents ? ` · ${plural(row.subagents, 'subagent')}` : ''}
+      </dd>
+      {children}
       <dt>models</dt>
       <dd>
         {models.length
@@ -119,6 +128,16 @@ function Makeup({ row }: { row: SessionRow }) {
         {tokens(buckets.out)} · input {tokens(buckets.in)}
       </dd>
     </dl>
+  )
+}
+
+function Movement({ fraction, pointCount, context }: { fraction: number; pointCount: number | null; context?: string }) {
+  return (
+    <>
+      <span className="cmp">{share(fraction)}</span>
+      {pointCount === null ? '' : <> · <span className="cmp">{points(pointCount)}</span> pts</>}
+      {context ? ` ${context}` : ''}
+    </>
   )
 }
 
@@ -229,7 +248,7 @@ export function BlockSection({
     const { row } = entry
     const group = entry.members.length > 0
     const laneSegments = segmentsOf(entry)
-    const segments = (laneSegments ?? []).filter((one) => one.end > from && one.start < to)
+    const segments = (laneSegments ?? []).filter((one) => one.end >= from && one.start < to)
     const active = laneSegments ? activeWithin(segments, from, to) : null
     const wk = weekOf(entry)
     const name = rowName(row)
@@ -251,46 +270,44 @@ export function BlockSection({
         sub: row.fableShare ? (row.fablePoints === null ? '' : `${points(row.fablePoints)} pts`) : `no ${fableName}`,
       })
     }
-    const stretches = segments.map((one) => `${hm(Math.max(one.start, from))}–${hm(Math.min(one.end, to))}`)
+    const stretches = displayStretches(segments, from, to)
     const more = (
       <>
         <div>
           {stretches.length ? (
-            <p>
-              {group ? 'They' : 'It'} worked {timesWord(stretches.length)} in this block
-              {stretches.length === 1 ? `, ${stretches[0]}` : `: ${listOf(stretches)}`},{' '}
-              <span className="cmp">{activeLabel(active ?? 0)}</span> active in all.
-            </p>
+            <div className="activity-detail">
+              <p><span className="cmp">{activeLabel(active ?? 0)}</span> active in this block</p>
+              <ul className="activity-ranges" role="list" aria-label="Activity ranges">
+                {stretches.map(({ start, end }) => {
+                  const first = hm(start)
+                  const last = hm(end)
+                  return <li key={start}>{first === last ? first : `${first}–${last}`}</li>
+                })}
+              </ul>
+            </div>
           ) : null}
-          <p>
-            {group ? `${capital(countWord(entry.members.length))} sessions, ` : ''}
-            {plural(row.requests, 'request')}
-            {row.subagents ? `, some of them through ${plural(row.subagents, 'subagent')}` : ''}, {tokens(row.tokens)}{' '}
-            tokens, {money(row.cost)} at list price. That is <span className="cmp">{share(row.share)}</span> of the
-            block
-            {delta === null ? '' : `’s ${Math.round(delta)}-point jump`}
-            {row.points === null ? '' : (
-              <>
-                , about <span className="cmp">{points(row.points)}</span> points
-              </>
-            )}
+          <UsageDetail row={row} sessions={entry.members.length}>
+            <dt>of this block</dt>
+            <dd>
+              <Movement fraction={row.share} pointCount={row.points} />
+            </dd>
             {weekly && weekly.delta !== null ? (
               <>
-                , and <span className="cmp">{wk ? share(wk.share) : 'none'}</span> of the {Math.round(weekly.delta)}{' '}
-                weekly points {since}
+                <dt>of weekly</dt>
+                <dd>
+                  <Movement fraction={wk?.share ?? 0} pointCount={wk?.points ?? null} context={since} />
+                </dd>
               </>
             ) : null}
             {showFable ? (
               <>
-                ; {fableName}: {row.fableShare ? <span className="cmp">{share(row.fableShare)}</span> : 'none'} of its
-                movement
+                <dt>of {fableName}</dt>
+                <dd>
+                  <Movement fraction={row.fableShare ?? 0} pointCount={row.fablePoints} />
+                </dd>
               </>
             ) : null}
-            .
-            {row.unpriced ? ` Some of ${group ? 'their' : 'its'} requests have no price row, so the cost and share are short by whatever those cost.` : ''}
-            {group ? ' Each of them is a line below, with its own share; the lines add up to this one.' : ''}
-          </p>
-          <Makeup row={row} />
+          </UsageDetail>
           {group ? null : <Links state={state} id={row.sessionId} frozen={frozen} />}
         </div>
         {laneSegments ? (
@@ -339,8 +356,6 @@ export function BlockSection({
   const entries = groupRows(rows)
   const ledgerRows: LedgerRow[] = entries.map(line)
 
-  const top = entries.slice(0, 2).map((entry) => entry.row)
-  const topShare = top.reduce((sum, row) => sum + row.share, 0)
   const count = rows.length
   const grouped = entries.some((entry) => entry.members.length)
   const lead: ReactNode = !count ? (
@@ -356,11 +371,10 @@ export function BlockSection({
           {grouped ? ', each agent a T3 thread delegated counted with that thread' : ''}.
         </>
       )}{' '}
-      {top.length >= 2 ? (
-        <>
-          {sentenceName(top[0]!)} and {sentenceName(top[1]!)} took <b className="cmp">{share(topShare)}</b> between them.
-        </>
-      ) : null}
+      <ShareList
+        label="Share of this block"
+        rows={entries.slice(0, 2).map(({ key, row }) => ({ key, name: sentenceName(row), share: row.share }))}
+      />
     </>
   )
 
@@ -451,7 +465,7 @@ function WeekLine({
   }
   return (
     <div className="foot weekline">
-      <span>{bits}</span>
+      <span className="weekline-readings">{bits}</span>
       {onWeekMode ? (
         <span className="modes">
           <button type="button" aria-pressed={weekMode === 'recent'} onClick={() => onWeekMode('recent')}>
@@ -564,20 +578,21 @@ export function WeekSection({ state, frozen }: { state: State; frozen: boolean }
       more: (
         <>
           <div>
-            <p>
-              {group ? `${capital(countWord(entry.members.length))} sessions ran` : 'It ran'} from {dayClock(row.start)} to{' '}
-              {dayClock(row.end)}: {plural(row.requests, 'request')}
-              {row.subagents ? ` through ${plural(row.subagents, 'subagent')} as well as the main thread` : ''},{' '}
-              {tokens(row.tokens)} tokens, {money(row.cost)} at list price. That is{' '}
-              <span className="cmp">{share(row.share)}</span> of the week’s weekly movement
-              {row.points === null ? '' : (
+            <p>{dayClock(row.start)} to {dayClock(row.end)}</p>
+            <UsageDetail row={row} sessions={entry.members.length}>
+              <dt>of weekly</dt>
+              <dd>
+                <Movement fraction={row.share} pointCount={row.points} />
+              </dd>
+              {showFable && fable ? (
                 <>
-                  , about <span className="cmp">{points(row.points)}</span> points
+                  <dt>of {fableName}</dt>
+                  <dd>
+                    <Movement fraction={row.fableShare ?? 0} pointCount={row.fablePoints} />
+                  </dd>
                 </>
-              )}
-              .{group ? ' Each of them is a line below, with its own share; the lines add up to this one.' : ''}
-            </p>
-            <Makeup row={row} />
+              ) : null}
+            </UsageDetail>
             {group ? null : <Links state={state} id={row.sessionId} frozen={frozen} />}
           </div>
           {group ? (
@@ -591,7 +606,6 @@ export function WeekSection({ state, frozen }: { state: State; frozen: boolean }
   }
   const entries = groupRows(rows)
   const ledgerRows: LedgerRow[] = entries.map(line)
-  const top = entries.slice(0, 2).map((entry) => entry.row)
   return (
     <Question
       id="q-week"
@@ -600,12 +614,10 @@ export function WeekSection({ state, frozen }: { state: State; frozen: boolean }
         <>
           {capital(countWord(rows.length))} Claude {rows.length === 1 ? 'session' : 'sessions'} moved the weekly meter
           from <b>{Math.round(weekly.startPct)}%</b> to <b>{Math.round(weekly.endPct)}%</b>.{' '}
-          {top.length === 2 ? (
-            <>
-              {sentenceName(top[0]!)} and {sentenceName(top[1]!)} took{' '}
-              <b className="cmp">{share(top[0]!.share + top[1]!.share)}</b> between them.
-            </>
-          ) : null}
+          <ShareList
+            label="Share of the weekly movement"
+            rows={entries.slice(0, 2).map(({ key, row }) => ({ key, name: sentenceName(row), share: row.share }))}
+          />
         </>
       }
       aside={<div className="aside">{state.week.caveat}</div>}
