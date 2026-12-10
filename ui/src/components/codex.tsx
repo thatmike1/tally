@@ -3,6 +3,7 @@ import { agentsview, type State } from '../api'
 import { ago, dayClock, days, hm } from '../format'
 import { sessionHref } from '../route'
 import { Ledger, Question, Strip, type LedgerRow } from './ledger'
+import { ShareList } from './share-list'
 import { capital, clip, countWord, listOf, plural, points, share } from './words'
 
 type CodexView = State['codex']
@@ -93,16 +94,11 @@ export function CodexSection({ state, frozen }: { state: State; frozen: boolean 
       Codex is at <b>{pct === null ? '–' : `${Math.round(pct)}%`}</b>
       {codex.resetsAt !== null ? ` with ${days(codex.resetsAt - state.now)} to go` : ''};{' '}
       <span className={verdict.tone}>{verdict.head}</span> {verdict.rest}.{' '}
-      {big[0] ? (
-        <>
-          {clip(big[0].title, 48)} ate <b className="cmp">{share(big[0].share)}</b> of the week
-          {big[1] ? (
-            <>
-              , {clip(big[1].title, 48)} <b className="cmp">{share(big[1].share)}</b>
-            </>
-          ) : null}
-          .
-        </>
+      {threads.length ? (
+        <ShareList
+          label="Share of the Codex week"
+          rows={threads.slice(0, 2).map((thread) => ({ key: thread.id, name: thread.title, share: thread.share }))}
+        />
       ) : (
         'No Codex calls in this week’s rollouts yet.'
       )}

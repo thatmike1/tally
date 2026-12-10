@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { activeLabel, activeWithin, capital, clip, countWord, effortLevels, listOf, modelName, plural, points, realModels, rowName, rowSubtitle, sentenceName, share, steepestClimb, timesWord } from './words'
+import { activeLabel, activeWithin, capital, clip, countWord, effortLevels, listOf, modelName, plural, points, realModels, rowName, rowSubtitle, sentenceName, share, steepestClimb } from './words'
 
 it('word helpers preserve real model IDs while removing synthetic placeholders', () => {
   expect(['claude-opus-5-5', 'claude-haiku-4-5-20251001', 'gpt-6.1-sol', 'custom'].map(modelName))
@@ -11,7 +11,6 @@ it('word helpers join lists and distinguish counts and plural requests', () => {
   expect([[], ['a'], ['a', 'b'], ['a', 'b', 'c']].map(listOf)).toEqual(['', 'a', 'a and b', 'a, b and c'])
   expect(['', 'hello'].map(capital)).toEqual(['', 'Hello'])
   expect([0, 3, 12].map(countWord)).toEqual(['no', 'three', '12'])
-  expect([1, 2, 3, 12].map(timesWord)).toEqual(['once', 'twice', 'three times', '12 times'])
   expect(plural(1, 'request')).toBe('1 request')
   expect(plural(1000, 'request')).toBe('1,000 requests')
   expect([null, 0, 0.64, 4.6].map(points)).toEqual(['', '~0.0', '~0.6', '~5'])

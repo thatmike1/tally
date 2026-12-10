@@ -36,13 +36,6 @@ export function countWord(n: number): string {
   return NUMBER_WORDS[n] ?? String(n)
 }
 
-/** `once`, `twice`, `three times` */
-export function timesWord(n: number): string {
-  if (n === 1) return 'once'
-  if (n === 2) return 'twice'
-  return `${countWord(n)} times`
-}
-
 /** `1 request`, `4 requests` */
 export function plural(n: number, word: string): string {
   return `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`

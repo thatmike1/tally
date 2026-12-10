@@ -1,5 +1,5 @@
 import { annotationsFor } from '../../../server/history-annotations'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, Fragment, type ReactNode } from 'react'
 import {
   errorLine,
   fetchCodexHistory,
@@ -13,7 +13,8 @@ import { dayDate, hm, money, pct, rate } from '../format'
 import { blockHref, weekHref } from '../route'
 import { ChatsShareChart, CodexRateChart, CostPerPercentChart } from './charts'
 import {
-  blockLine,
+  blockCosts,
+  isIdle,
   byDay,
   dayLead,
   finishedWeeks,
@@ -25,7 +26,7 @@ import {
   weekLead,
 } from './history-words'
 import { Question, Statement } from './ledger'
-import { modelName } from './words'
+import { modelName, plural } from './words'
 
 /**
  * the history page in the answer page's form: the letter on the left is the
@@ -238,19 +239,19 @@ function PointCost({ history }: { history: ClaudeHistory }) {
   )
 }
 
-/** one block as a small letter: where the meter ended, how far it moved, one sentence; opens the frozen page */
+/** one block’s meter and cost figures, opening the frozen page */
 function BlockLetter({ block }: { block: BlockSummary }) {
-  const line = blockLine(block)
   const time = `${hm(block.start)}–${hm(block.resetKey)}`
-  if (line.idle) {
+  if (isIdle(block)) {
     return (
       <a className="blk idle" href={blockHref(block.resetKey)}>
         <span className="bn">{pct(block.endPct)}</span>
         <span className="bt">{time}</span>
-        <span className="bs">{line.text}</span>
+        <span className="bs">idle, nothing ran</span>
       </a>
     )
   }
+  const { families, perPoint, note } = blockCosts(block)
   return (
     <a className={block.ended ? 'blk' : 'blk cur'} href={blockHref(block.resetKey)}>
       <span className={ranFull(block) ? 'bn bad' : 'bn'}>
@@ -261,14 +262,24 @@ function BlockLetter({ block }: { block: BlockSummary }) {
         {time}
         {block.ended ? '' : ' · running now'}
       </span>
-      <span className="bs">
-        {line.text}
-        {line.perPoint !== null ? (
-          <>
-            ; <span className="cmp">{rate(line.perPoint)}</span> a point.
-          </>
-        ) : null}
-      </span>
+      <span className="bs">{money(block.usage.cost)} over {plural(block.usage.sessions, 'session')}</span>
+      {families.length || perPoint !== null ? (
+        <dl className="block-costs">
+          {families.map(({ family, cost }) => (
+            <Fragment key={family}>
+              <dt>{family}</dt>
+              <dd>{money(cost)}</dd>
+            </Fragment>
+          ))}
+          {perPoint !== null ? (
+            <>
+              <dt>Per point</dt>
+              <dd className="cmp">{rate(perPoint)}</dd>
+            </>
+          ) : null}
+        </dl>
+      ) : null}
+      {note ? <span className="bs block-cost-note">{note}</span> : null}
     </a>
   )
 }

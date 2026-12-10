@@ -27,7 +27,7 @@ export function Question({
     <section className="q" id={id}>
       <div className="q-head">
         <h2>{title}</h2>
-        <p className="lead">{lead}</p>
+        <div className="lead">{lead}</div>
         {aside}
       </div>
       <div className="q-body">{children}</div>

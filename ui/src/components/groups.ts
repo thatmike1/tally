@@ -119,6 +119,22 @@ export function mergeSegments(lists: Lane['segments'][]): Lane['segments'] {
   return out
 }
 
+const DISPLAY_GAP_SECONDS = 60
+
+/** collapse brief pauses in the displayed clock ranges, without changing active time */
+export function displayStretches(segments: { start: number; end: number }[], from: number, to: number) {
+  const ranges: { start: number; end: number }[] = []
+  for (const segment of [...segments].sort((a, b) => a.start - b.start)) {
+    const start = Math.max(segment.start, from)
+    const end = Math.min(segment.end, to)
+    if (end < start) continue
+    const prev = ranges.at(-1)
+    if (prev && start - prev.end <= DISPLAY_GAP_SECONDS) prev.end = Math.max(prev.end, end)
+    else ranges.push({ start, end })
+  }
+  return ranges
+}
+
 /** `the thread and 5 agents it delegated`, or just the agents when the thread itself did not run */
 export function groupSubtitle(entry: Entry): string {
   const lead = entry.members.some((row) => row.family?.lead)

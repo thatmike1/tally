@@ -1,7 +1,7 @@
 // the sentences the history page writes about its blocks, days and weeks
 import { describe, expect, it } from 'vitest'
 import type { BlockSummary, WeekSummary, WindowUsage } from '../api'
-import { blockLine, byDay, dayLead, familyPhrase, finishedWeeks, inWeek, longDay, planVerdict, pointRange, weekLead } from './history-words'
+import { blockCosts, byDay, dayLead, isIdle, finishedWeeks, inWeek, longDay, planVerdict, pointRange, weekLead } from './history-words'
 
 const HOUR = 3600
 // Fri 16 Oct 2026 08:00 in Prague
@@ -58,47 +58,30 @@ function week(resetsAt: number, extra: Partial<WeekSummary> = {}): WeekSummary {
   }
 }
 
-describe('familyPhrase', () => {
-  it('says all of one family when it carried the block', () => {
-    expect(familyPhrase(usage(10, { opus: 9.8, haiku: 0.2 }))).toBe('all Opus')
+describe('blockCosts', () => {
+  it('keeps every model family that has a cost, highest first', () => {
+    const { families } = blockCosts(block(MORNING, { usage: usage(30, { opus: 29, fable: 1, haiku: 0 }) }))
+    expect(families).toEqual([{ family: 'Opus', cost: 29 }, { family: 'Fable', cost: 1 }])
   })
 
-  it('names each family with its cost, dearest first', () => {
-    expect(familyPhrase(usage(30, { opus: 10, fable: 20 }))).toBe('Fable $20.00, Opus $10.00')
-  })
-
-  it('says nothing without a priced family', () => {
-    expect(familyPhrase(usage(0, {}))).toBe('')
-  })
-})
-
-describe('blockLine', () => {
   it('prices a measured block per point', () => {
-    expect(blockLine(block(MORNING))).toEqual({ idle: false, text: '$20.00 over 2 sessions, all Opus', perPoint: 0.5 })
+    expect(blockCosts(block(MORNING))).toEqual({
+      families: [{ family: 'Opus', cost: 20 }],
+      perPoint: 0.5,
+      note: '',
+    })
   })
 
   it('calls a block with no cost and no movement idle', () => {
-    expect(blockLine(block(MORNING, { usage: usage(0, {}), delta: 0, measured: false, dollarsPerPercent: null })).idle).toBe(true)
+    expect(isIdle(block(MORNING, { usage: usage(0, {}), delta: 0, measured: false, dollarsPerPercent: null }))).toBe(true)
   })
 
   it('says why a block has no price per point', () => {
     const unmeasured = { measured: false, dollarsPerPercent: null }
-    expect(blockLine(block(MORNING, { ...unmeasured, saturated: true, endPct: 100 })).text).toBe(
-      "Ran into 100%, so a point's price is not measured. $20.00 over 2 sessions, all Opus.",
-    )
-    expect(blockLine(block(MORNING, { ...unmeasured, maxGap: 45 * 60 })).text).toBe(
-      '$20.00 over 2 sessions, all Opus. The sampler missed 45 minutes of it, so no price per point.',
-    )
-    expect(blockLine(block(MORNING, { ...unmeasured, delta: null })).text).toBe(
-      '$20.00 over 2 sessions, all Opus. One meter reading only, so no price per point.',
-    )
-    expect(blockLine(block(MORNING, { ...unmeasured, delta: 0 })).text).toBe(
-      '$20.00 over 2 sessions, all Opus. The meter did not move, so no price per point.',
-    )
-  })
-
-  it('says one session, not one sessions', () => {
-    expect(blockLine(block(MORNING, { usage: usage(3, { opus: 3 }, 1) })).text).toBe('$3.00 over 1 session, all Opus')
+    expect(blockCosts(block(MORNING, { ...unmeasured, saturated: true, endPct: 100 })).note).toMatch(/Reached 100%/)
+    expect(blockCosts(block(MORNING, { ...unmeasured, maxGap: 45 * 60 })).note).toMatch(/missed 45 minutes/)
+    expect(blockCosts(block(MORNING, { ...unmeasured, delta: null })).note).toMatch(/Only one meter reading/)
+    expect(blockCosts(block(MORNING, { ...unmeasured, delta: 0 })).note).toMatch(/meter did not move/)
   })
 })
 

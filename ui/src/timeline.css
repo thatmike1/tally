@@ -1128,3 +1128,35 @@ body.tl-panning .tl-axis-band {
     font-size: 16px;
   }
 }
+
+.tl .tl-family-toggle {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tl-family-toggle > span:first-child {
+  color: var(--tl-mute);
+  transition: color 0.18s ease;
+}
+
+.tl-family-toggle:hover > span:first-child,
+.tl-family-toggle:focus-visible > span:first-child {
+  color: var(--tl-ink);
+}
+
+.tl-family-toggle > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tl-family-members .tl-names {
+  padding-inline-start: 14px;
+}

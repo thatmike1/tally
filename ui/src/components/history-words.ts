@@ -2,26 +2,15 @@
 // a week as its ending, the month against the plan. pure, so every phrasing is
 // tested without a browser. null is "not measured" here as everywhere: a block
 // with no price per point says why, it never prints a zero.
-import type { BlockSummary, WeekSummary, WindowUsage } from '../api'
+import type { BlockSummary, WeekSummary } from '../api'
 import { dayKey, money, pct, TZ } from '../format'
-import { capital, countWord, modelName, plural } from './words'
+import { capital, countWord, modelName } from './words'
 
 const longDate = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'long', day: 'numeric', month: 'long' })
 
 /** `friday 16 october`, the dateline's form */
 export function longDay(t: number): string {
   return longDate.format(new Date(t * 1000)).replace(',', '').toLowerCase()
-}
-
-/** `all Opus`, or `Fable $20.00, Opus $10.00` when no family carried 95% of it */
-export function familyPhrase(usage: WindowUsage): string {
-  const families = Object.entries(usage.costByFamily)
-    .filter((entry): entry is [string, number] => (entry[1] ?? 0) > 0.005)
-    .sort((a, b) => b[1] - a[1])
-  const [top] = families
-  if (!top) return ''
-  if (top[1] / usage.cost >= 0.95) return `all ${capital(top[0])}`
-  return families.map(([family, cost]) => `${capital(family)} ${money(cost)}`).join(', ')
 }
 
 /** a block that cost nothing and did not move the meter */
@@ -34,25 +23,22 @@ export function ranFull(block: BlockSummary): boolean {
   return block.saturated || block.endPct >= 100
 }
 
-export interface BlockLine {
-  idle: boolean
-  text: string
-  /** dollars per meter point, only for a measured block; the page underlines it as computed */
-  perPoint: number | null
-}
-
-/** one block in a sentence: what it cost, on what, and what a point of it cost or why that is unknown */
-export function blockLine(block: BlockSummary): BlockLine {
-  if (isIdle(block)) return { idle: true, text: 'idle, nothing ran', perPoint: null }
-  const family = familyPhrase(block.usage)
-  const spent = `${money(block.usage.cost)} over ${plural(block.usage.sessions, 'session')}${family ? `, ${family}` : ''}`
-  if (block.measured && block.dollarsPerPercent !== null) return { idle: false, text: spent, perPoint: block.dollarsPerPercent }
-  if (block.saturated) return { idle: false, text: `Ran into 100%, so a point's price is not measured. ${spent}.`, perPoint: null }
-  let why = 'it was not measured'
-  if (block.delta === null) why = 'One meter reading only'
-  else if (block.maxGap > 20 * 60) why = `The sampler missed ${Math.round(block.maxGap / 60)} minutes of it`
-  else if (block.delta <= 0) why = 'The meter did not move'
-  return { idle: false, text: `${spent}. ${capital(why)}, so no price per point.`, perPoint: null }
+/** the cost rows of a block, with the reason when a point has no measured price */
+export function blockCosts(block: BlockSummary) {
+  const families = Object.entries(block.usage.costByFamily)
+    .filter((entry): entry is [string, number] => (entry[1] ?? 0) > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([family, cost]) => ({ family: capital(family), cost }))
+  const perPoint = block.measured ? block.dollarsPerPercent : null
+  let note = ''
+  if (perPoint === null) {
+    if (block.saturated) note = 'Reached 100%. The price per point is unmeasured.'
+    else if (block.delta === null) note = 'Only one meter reading. No price per point.'
+    else if (block.maxGap > 20 * 60) note = `The sampler missed ${Math.round(block.maxGap / 60)} minutes. No price per point.`
+    else if (block.delta <= 0) note = 'The meter did not move. No price per point.'
+    else note = 'Price per point unmeasured.'
+  }
+  return { families, perPoint, note }
 }
 
 /** `Two blocks, one ran to 100%. $40.00 at list price.` */
