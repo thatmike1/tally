@@ -11,7 +11,7 @@
 import { homedir } from 'node:os'
 import type { IndexProgress, Lane } from './history-types'
 import { LANE_GAP } from './history-types'
-import { buildLanes } from './lanes'
+import { buildLanes, LIVE_WINDOW } from './lanes'
 import { blocks as groupBlocks, limitsLogPath, monotonic, readLog, type Sample } from './samples'
 import {
   scopedReadings,
@@ -318,7 +318,8 @@ export async function rangeSplit(from: number, to: number, options: RangeOptions
 
   const natives = nativeThreads('claudeAgent', statePath(home))
   const families = claudeThreadFamilies(statePath(home), natives)
-  const context: RowContext = { now, sessions, shortTitles: claudeThreadTitles(statePath(home), natives), families, fable }
+  const liveNow = now - to < LIVE_WINDOW ? now : null
+  const context: RowContext = { liveNow, sessions, shortTitles: claudeThreadTitles(statePath(home), natives), families, fable }
   // the week sections rank by Fable share, then weekly share, as the state's week split does
   const weekRank = familyRanks([fable?.sessions ?? [], weekly.sessions], families)
   const fiveRank = familyRanks([fiveHour.sessions], families)
@@ -391,7 +392,7 @@ export async function rangeLanes(from: number, to: number, options: RangeOptions
     threads,
     from,
     to,
-    now,
+    now: now - to < LIVE_WINDOW ? now : null,
     gap: resolution,
     shortTitles: claudeThreadTitles(statePath(home)),
   })

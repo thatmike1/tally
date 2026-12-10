@@ -17,7 +17,7 @@ export function isDirectory(path: string): boolean {
 }
 import { LANE_GAP, type Lane, type LaneSegment } from './history-types'
 import { totalTokens } from './prices'
-import type { Thread } from './t3'
+import { transcriptTitle, type Thread } from './t3'
 import type { RequestRecord, SessionMeta } from './transcripts'
 
 /** a lead transcript written this recently is a session that is still running */
@@ -113,7 +113,8 @@ export interface LanesInput {
   threads: Thread[]
   from: number
   to: number
-  now: number
+  /** wall-clock time, or null when the view is historical */
+  now: number | null
   liveWindow?: number
   /** how `projectPath` asks about a directory; injected by tests, real fs otherwise */
   exists?: (path: string) => boolean
@@ -142,6 +143,7 @@ export function buildLanes(input: LanesInput): Lane[] {
   const lanes: Lane[] = []
   for (const [sessionId, own] of bySession) {
     const meta = sessions.get(sessionId)
+    const modified = meta?.modified ?? 0
     const segments = segmentsOf(own, input.gap ?? LANE_GAP)
     if (!segments.length) continue
     const agentFiles = new Set(own.filter((record) => isSubagentFile(record.file)).map((record) => record.file))
@@ -154,12 +156,12 @@ export function buildLanes(input: LanesInput): Lane[] {
     lanes.push({
       id: sessionId,
       kind: 'claude',
-      title: meta?.title ?? sessionId.slice(0, 8),
+      title: transcriptTitle(meta?.title ?? null) ?? input.shortTitles?.get(sessionId) ?? sessionId.slice(0, 8),
       shortTitle: input.shortTitles?.get(sessionId) ?? null,
       project: projectPath(meta?.project ?? own[0]!.project, meta?.cwd, input.exists ?? isDirectory),
       start: segments[0]!.start,
       end: segments.at(-1)!.end,
-      live: meta ? now - meta.modified < liveWindow : false,
+      live: now !== null && modified > 0 && now - modified < liveWindow,
       cost,
       tokens,
       requests: own.length,
@@ -180,7 +182,7 @@ export function buildLanes(input: LanesInput): Lane[] {
       project: thread.project ?? 'other agents',
       start: thread.start,
       end: thread.end,
-      live: thread.live,
+      live: now !== null && thread.live,
       // no usage data exists for a non-Claude thread, so it gets its stretches
       // of activity off T3's message times and nothing else
       cost: null,

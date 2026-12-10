@@ -216,7 +216,7 @@ describe('openReadOnly', () => {
 
 describe('claudeThreadFamilies', () => {
   /** V2 threads with lineage, each run by one Claude session named `s-<thread>` */
-  function familyDb(threads: { id: string; title: string; parent?: string; relation?: string }[]): string {
+  function familyDb(threads: { id: string; title: string; provider?: string; parent?: string; relation?: string }[]): string {
     const path = stateDb([])
     const db = new DatabaseSync(path)
     db.exec(`
@@ -227,15 +227,33 @@ describe('claudeThreadFamilies', () => {
       CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, provider_thread_id TEXT, status TEXT);
     `)
     for (const thread of threads) {
+      const provider = thread.provider ?? 'claudeAgent'
       const lineage = { parentThreadId: thread.parent ?? null, relationshipToParent: thread.parent ? (thread.relation ?? 'subagent') : null }
       db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)').run(
-        thread.id, thread.title, 'p-1', 'claudeAgent', null, iso(0), iso(0), JSON.stringify({ lineage }),
+        thread.id, thread.title, 'p-1', provider, null, iso(0), iso(0), JSON.stringify({ lineage }),
       )
-      v2Session(db, thread.id, 'claudeAgent', `s-${thread.id}`)
+      v2Session(db, thread.id, provider, `s-${thread.id}`)
     }
     db.close()
     return path
   }
+
+  it('uses the nearest titled delegate ancestor when a Codex or Claude title is unusable', () => {
+    const path = familyDb([
+      { id: 'lead', title: 'T3 fork upgrade' },
+      { id: 'codex-child', title: '[T3 Code: the agent in T3 thread "lead" sent this message, not the user.]', provider: 'codex', parent: 'lead' },
+      { id: 'claude-child', title: '', parent: 'codex-child' },
+      { id: 'named-child', title: 'Check the build', parent: 'lead' },
+      { id: 'grandchild', title: 'Act as the review sub-agent for this task.', parent: 'named-child' },
+      { id: 'fork', title: '', parent: 'lead', relation: 'fork' },
+    ])
+    expect(t3CodexThreads(path).get('s-codex-child')).toMatchObject({ threadId: 'codex-child', title: 'T3 fork upgrade · delegate' })
+    const claude = claudeThreadTitles(path)
+    expect(claude.get('s-claude-child')).toBe('T3 fork upgrade · delegate')
+    expect(claude.get('s-named-child')).toBe('Check the build')
+    expect(claude.get('s-grandchild')).toBe('Check the build · delegate')
+    expect(claude.has('s-fork')).toBe(false)
+  })
 
   it('puts a thread, its delegates and theirs under the top thread', () => {
     const path = familyDb([

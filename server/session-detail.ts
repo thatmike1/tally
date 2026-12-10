@@ -9,6 +9,7 @@ import { basename } from 'node:path'
 import type { AgentLane, RequestPoint, SessionDetail } from './history-types'
 import { totalTokens } from './prices'
 import { LIVE_WINDOW, projectPath } from './lanes'
+import { transcriptTitle } from './t3'
 import type { TranscriptIndex } from './transcript-index'
 import { parseTranscript, projectsRoot, transcriptFiles, type RequestRecord, type TranscriptFile } from './transcripts'
 
@@ -75,7 +76,7 @@ function laneOf(file: TranscriptFile, records: RequestRecord[]): AgentLane {
 export async function sessionDetail(sessionId: string, options: DetailOptions = {}): Promise<SessionDetail | null> {
   const root = options.root ?? projectsRoot()
   const at = options.at
-  const now = at ?? options.now ?? Date.now() / 1000
+  const now = options.now ?? Date.now() / 1000
   const index = options.index ?? null
   const files = transcriptFiles(root).filter((file) => file.sessionId === sessionId)
   // a pruned file answers from the index, which kept its rows
@@ -143,13 +144,13 @@ export async function sessionDetail(sessionId: string, options: DetailOptions = 
   return {
     sessionId,
     project: projectPath(project || files[0]!.project, cwd),
-    title,
+    title: transcriptTitle(title),
     start,
     end,
     cost,
     tokens,
     requests,
-    live: options.at === undefined ? modified > 0 && now - modified < LIVE_WINDOW : now - end < LIVE_WINDOW,
+    live: at === undefined && modified > 0 && now - modified < LIVE_WINDOW,
     parent,
     subagents,
     agentsview: agentsviewUrl(options.agentsviewUrl ?? null, sessionId),

@@ -1,7 +1,7 @@
 // the range split and the range lanes: pieces per block and per week, summed
 // rather than subtracted across a reset, and the same figures as the block
 // split where the range is one block.
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,7 +26,7 @@ import type { Sample } from './samples'
 import { splitBlock, WEEK, type Reading } from './split'
 import { buildState } from './state'
 import { TranscriptIndex } from './transcript-index'
-import { projectsRoot, type RequestRecord, type SessionMeta } from './transcripts'
+import { projectsRoot, transcriptFiles, type RequestRecord, type SessionMeta } from './transcripts'
 
 const FIXTURE_HOME = join(import.meta.dirname, '..', 'test', 'fixtures', 'home')
 /** the fixture session with two subagent transcripts under it */
@@ -253,6 +253,28 @@ function homeWithT3(): string {
 }
 
 describe('rangeSplit over the fixture home', () => {
+  it('only tags a recently written session on views that include now', async () => {
+    const home = homeWithT3()
+    const now = RANGE_TO
+    const transcript = transcriptFiles(projectsRoot(home)).find((file) => file.sessionId === WITH_AGENTS && !file.agent)!
+    utimesSync(transcript.path, now - 10, now - 10)
+
+    const historical = await buildState({ home, at: MIDDLE_AT, now, recordLook: false })
+    expect(historical.split!.sessions.find((r) => r.sessionId === WITH_AGENTS)?.live).toBe(false)
+    expect(historical.day.lanes.find((lane) => lane.id === WITH_AGENTS)?.live).toBe(false)
+    const historicalRange = await rangeSplit(RANGE_FROM, MIDDLE_AT, { home, now })
+    expect(historicalRange.fiveHour.sessions.find((r) => r.sessionId === WITH_AGENTS)?.live).toBe(false)
+    const historicalLanes = await rangeLanes(RANGE_FROM, MIDDLE_AT, { home, now })
+    expect(historicalLanes.lanes.find((lane) => lane.id === WITH_AGENTS)?.live).toBe(false)
+
+    const currentRange = await rangeSplit(RANGE_FROM, now, { home, now })
+    expect(currentRange.fiveHour.sessions.find((r) => r.sessionId === WITH_AGENTS)?.live).toBe(true)
+    utimesSync(transcript.path, MIDDLE_AT - 10, MIDDLE_AT - 10)
+    const current = await buildState({ home, now: MIDDLE_AT, recordLook: false })
+    expect(current.split!.sessions.find((r) => r.sessionId === WITH_AGENTS)?.live).toBe(true)
+    expect(current.day.lanes.find((lane) => lane.id === WITH_AGENTS)?.live).toBe(true)
+  })
+
   it('matches the frozen block split when the range is that block\'s sampled span', async () => {
     const state = await buildState({ home: FIXTURE_HOME, at: MIDDLE_AT, recordLook: false, weekMode: 'whole' })
     const block = state.split!

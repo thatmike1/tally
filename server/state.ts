@@ -37,7 +37,7 @@ import {
   type WeekWindow,
   type WindowSplit,
 } from './split'
-import { claudeThreadFamilies, claudeThreadTitles, nativeThreads, otherThreads, statePath, type Thread, type ThreadFamily } from './t3'
+import { claudeThreadFamilies, claudeThreadTitles, nativeThreads, otherThreads, statePath, transcriptTitle, type Thread, type ThreadFamily } from './t3'
 import { dayBounds, formatLocalTime } from './time'
 import { indexPath, type TranscriptIndex } from './transcript-index'
 import { projectsRoot, scan, type RequestRecord, type SessionMeta } from './transcripts'
@@ -103,7 +103,8 @@ export interface SessionRow extends SessionSplit {
 
 /** what turns a `SessionSplit` into a `SessionRow` */
 export interface RowContext {
-  now: number
+  /** wall-clock time, or null when the view is historical */
+  liveNow: number | null
   sessions: Map<string, SessionMeta>
   /** T3 thread titles by Claude session id, from `claudeThreadTitles` */
   shortTitles: Map<string, string>
@@ -116,10 +117,12 @@ export interface RowContext {
 /** a split row with its colour by rank, its live tag, its Fable share and its T3 title */
 export function sessionRow(row: SessionSplit, rank: number, context: RowContext): SessionRow {
   const fableRow = context.fable?.sessions.find((candidate) => candidate.sessionId === row.sessionId)
+  const modified = context.sessions.get(row.sessionId)?.modified ?? 0
   return {
     ...row,
     kind: 'claude',
-    live: context.now - (context.sessions.get(row.sessionId)?.modified ?? 0) < LIVE_WINDOW,
+    title: transcriptTitle(row.title),
+    live: context.liveNow !== null && modified > 0 && context.liveNow - modified < LIVE_WINDOW,
     color: PALETTE[Math.min(rank, PALETTE.length - 1)]!,
     fableShare: context.fable && !context.fable.crossedReset ? (fableRow?.share ?? 0) : null,
     fablePoints: fableRow?.points ?? null,
@@ -262,6 +265,7 @@ export async function buildState(options: Options = {}): Promise<State> {
   const lookPath = options.lastLookedPath ?? lastLookedFile(home)
   // a page frozen at a past instant has no "since you last looked" to draw
   const frozen = options.at !== undefined
+  const liveNow = frozen ? null : now
   const lastLooked = frozen ? null : readLastLooked(lookPath)
   // frozen, the Codex meter is the reading `at` would have seen: the window
   // containing it, no reading after it, and the rollouts cut at the same instant
@@ -279,7 +283,7 @@ export async function buildState(options: Options = {}): Promise<State> {
     const anchor = codexView.status === 'fresh' && codexView.sampledAt !== null && codexView.usedPercent !== null
       ? { t: codexView.sampledAt, pct: codexView.usedPercent }
       : null
-    codexSplit = splitCodexWeek(rollouts, { from: codexView.windowStart, resetsAt: codexView.resetsAt }, anchor, t3CodexThreads(statePath(home)), now)
+    codexSplit = splitCodexWeek(rollouts, { from: codexView.windowStart, resetsAt: codexView.resetsAt }, anchor, t3CodexThreads(statePath(home)), now, !frozen)
     // the week's line and pace from every source that read the meter, as
     // `/api/history/codex` cuts its running window, not this reader's log alone
     const meters = meterReadings(options.codexMeterLogs ?? [codexPaths.history, ...codexMeterLogs(home).slice(1)])
@@ -379,7 +383,7 @@ export async function buildState(options: Options = {}): Promise<State> {
   const natives = nativeThreads('claudeAgent', statePath(home))
   const shortTitles = claudeThreadTitles(statePath(home), natives)
   const families = claudeThreadFamilies(statePath(home), natives)
-  const rowContext: RowContext = { now, sessions, shortTitles, families, fable: rawFable }
+  const rowContext: RowContext = { liveNow, sessions, shortTitles, families, fable: rawFable }
 
   // the week section ranks by Fable share, then weekly share, so the top Fable
   // mover takes the first colour and both week strips agree with its list
@@ -403,7 +407,8 @@ export async function buildState(options: Options = {}): Promise<State> {
       blockEnd: current.block.resetKey,
     })
     const blockRank = familyRanks([raw.sessions], families)
-    split = { ...raw, sessions: raw.sessions.map((row) => toRow(row, blockRank.get(row.sessionId)!)) }
+    const blockContext = current.ended ? { ...rowContext, liveNow: null } : rowContext
+    split = { ...raw, sessions: raw.sessions.map((row) => sessionRow(row, blockRank.get(row.sessionId)!, blockContext)) }
     block = {
       start: current.block.start,
       resetsAt: current.block.resetKey,
@@ -418,15 +423,16 @@ export async function buildState(options: Options = {}): Promise<State> {
   }
 
   const threads = otherThreads(dayStart, dayEnd, statePath(home))
-  const lanes = buildLanes({ records, sessions, threads, from: dayStart, to: dayEnd, now, shortTitles })
+  const lanes = buildLanes({ records, sessions, threads, from: dayStart, to: dayEnd, now: liveNow, shortTitles })
 
   // Codex threads have their own list under the Codex meter, with real shares on them
   const others = otherThreads(block?.start ?? dayStart, now, statePath(home))
     .filter((thread) => thread.kind !== 'codex')
     .map((thread) => ({
-    ...thread,
-    color: OTHER_COLOR,
-  }))
+      ...thread,
+      live: !frozen && !current?.ended && thread.live,
+      color: OTHER_COLOR,
+    }))
 
   return {
     now,
