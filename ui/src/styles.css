@@ -1092,6 +1092,30 @@ button.row-line:hover .pm {
   padding: 2px 46px 22px 22px;
 }
 
+/* a T3 thread's group line opens to its members: the same ledger, its figures
+   under the group's own columns, the names stepped in so the members read as
+   inside it */
+.group-more {
+  grid-column: 1 / -1;
+  margin: 0 -46px 0 -22px;
+}
+
+.group-more .rail {
+  display: none;
+}
+
+.group-more .lrow:last-child {
+  border-bottom: 0;
+}
+
+.group-more .who {
+  padding-left: 22px;
+}
+
+.ledger.stacked .group-more {
+  margin: 0 0 0 -22px;
+}
+
 .row-more p {
   margin: 0 0 8px;
   color: var(--soft);

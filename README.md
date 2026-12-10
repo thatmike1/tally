@@ -205,6 +205,17 @@ hour no source read stays a gap in the line.
 `*/subagents/*.jsonl`, last line per (file, message id), subagent files folded
 into the parent session, priced from `models.json`.
 
+**T3 threads and their delegates** — a T3 `delegate_task` child is a Claude
+session of its own, not a `subagents/` file, so the split keeps it as its own
+row. Each row carries `family`, the top-level T3 thread it works under, found by
+following `lineage.parentThreadId` on `orchestration_v2_projection_threads`
+where `relationshipToParent` is `subagent`, children of children included. The
+block and week ledgers fold rows that share a family into one line whose
+figures are the members' sums, and that line opens to the members as they read
+on their own. Launched and forked threads are not followed, so a thread that
+starts other top-level threads keeps them as rows of their own; a thread alone
+in the window, or a session T3 did not run, looks as it always did.
+
 **The transcript index** — `~/.cache/tally/transcripts.sqlite`, one row per
 transcript file keyed on its path with the mtime and size that were parsed, plus
 one row per request. A file whose mtime and size still match is never reread, so

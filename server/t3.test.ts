@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { t3CodexThreads } from './codex-sessions'
 import { afterEach, describe, expect, it } from 'vitest'
-import { claudeThreadTitles, nativeThreads, otherThreads, segmentsOfTimes, statePath } from './t3'
+import { claudeThreadFamilies, claudeThreadTitles, nativeThreads, otherThreads, segmentsOfTimes, statePath } from './t3'
 import { openReadOnly } from './sqlite'
 
 const temps: string[] = []
@@ -211,5 +211,64 @@ describe('openReadOnly', () => {
     const db = openReadOnly(stateDb([]))
     expect(db.prepare('PRAGMA temp_store').get()).toEqual({ temp_store: 2 })
     db.close()
+  })
+})
+
+describe('claudeThreadFamilies', () => {
+  /** V2 threads with lineage, each run by one Claude session named `s-<thread>` */
+  function familyDb(threads: { id: string; title: string; parent?: string; relation?: string }[]): string {
+    const path = stateDb([])
+    const db = new DatabaseSync(path)
+    db.exec(`
+      CREATE TABLE provider_session_runtime (thread_id TEXT, provider_name TEXT, resume_cursor_json TEXT);
+      CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT, project_id TEXT, default_provider TEXT, active_provider_thread_id TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT, thread_id TEXT, provider TEXT, provider_session_id TEXT, updated_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_sessions (provider_session_id TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, provider_thread_id TEXT, status TEXT);
+    `)
+    for (const thread of threads) {
+      const lineage = { parentThreadId: thread.parent ?? null, relationshipToParent: thread.parent ? (thread.relation ?? 'subagent') : null }
+      db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)').run(
+        thread.id, thread.title, 'p-1', 'claudeAgent', null, iso(0), iso(0), JSON.stringify({ lineage }),
+      )
+      v2Session(db, thread.id, 'claudeAgent', `s-${thread.id}`)
+    }
+    db.close()
+    return path
+  }
+
+  it('puts a thread, its delegates and theirs under the top thread', () => {
+    const path = familyDb([
+      { id: 'lead', title: 'T3 fork upgrade' },
+      { id: 'phase-1', title: 'phase 1', parent: 'lead' },
+      { id: 'phase-1-fix', title: 'phase 1 fix', parent: 'phase-1' },
+      { id: 'alone', title: 'a thread on its own' },
+    ])
+    const families = claudeThreadFamilies(path)
+    expect(families.get('s-lead')).toEqual({ id: 'lead', title: 'T3 fork upgrade', lead: true })
+    expect(families.get('s-phase-1')).toEqual({ id: 'lead', title: 'T3 fork upgrade', lead: false })
+    expect(families.get('s-phase-1-fix')).toEqual({ id: 'lead', title: 'T3 fork upgrade', lead: false })
+    expect(families.get('s-alone')).toEqual({ id: 'alone', title: 'a thread on its own', lead: true })
+  })
+
+  it('follows delegates only, never a fork, and survives a loop', () => {
+    const path = familyDb([
+      { id: 'jarvis', title: 'Jarvis' },
+      { id: 'forked', title: 'a fork', parent: 'jarvis', relation: 'fork' },
+      { id: 'a', title: 'a', parent: 'b' },
+      { id: 'b', title: 'b', parent: 'a' },
+    ])
+    const families = claudeThreadFamilies(path)
+    expect(families.get('s-forked')?.id).toBe('forked')
+    expect(['a', 'b']).toContain(families.get('s-a')?.id)
+  })
+
+  it('groups nothing on a database without lineage', () => {
+    const path = stateDb([{ id: 't-1', provider: 'claudeAgent', created: 0, updated: 0, messages: [] }])
+    const db = addV2(path)
+    db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?, NULL)').run('t-1', 'title', 'p-1', 'claudeAgent', null, iso(0), iso(0))
+    v2Session(db, 't-1', 'claudeAgent', 'claude-1')
+    db.close()
+    expect(claudeThreadFamilies(path).get('claude-1')).toEqual({ id: 't-1', title: 'title', lead: true })
   })
 })

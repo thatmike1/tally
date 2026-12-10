@@ -37,7 +37,7 @@ import {
   type WeekWindow,
   type WindowSplit,
 } from './split'
-import { claudeThreadTitles, otherThreads, statePath, type Thread } from './t3'
+import { claudeThreadFamilies, claudeThreadTitles, nativeThreads, otherThreads, statePath, type Thread, type ThreadFamily } from './t3'
 import { dayBounds, formatLocalTime } from './time'
 import { indexPath, type TranscriptIndex } from './transcript-index'
 import { projectsRoot, scan, type RequestRecord, type SessionMeta } from './transcripts'
@@ -93,6 +93,12 @@ export interface SessionRow extends SessionSplit {
    * falls back to `title`, the first thing typed into the session
    */
   shortTitle: string | null
+  /**
+   * the top-level T3 thread this session works under, itself or the thread
+   * that delegated to it, children of children included; null when T3 did not
+   * run it. the page folds rows that share one into a single group
+   */
+  family: ThreadFamily | null
 }
 
 /** what turns a `SessionSplit` into a `SessionRow` */
@@ -101,6 +107,8 @@ export interface RowContext {
   sessions: Map<string, SessionMeta>
   /** T3 thread titles by Claude session id, from `claudeThreadTitles` */
   shortTitles: Map<string, string>
+  /** top-level T3 threads by Claude session id, from `claudeThreadFamilies` */
+  families: Map<string, ThreadFamily>
   /** the Fable split whose shares ride along on every row; null when there is none */
   fable: { sessions: SessionSplit[]; crossedReset?: boolean } | null
 }
@@ -116,7 +124,30 @@ export function sessionRow(row: SessionSplit, rank: number, context: RowContext)
     fableShare: context.fable && !context.fable.crossedReset ? (fableRow?.share ?? 0) : null,
     fablePoints: fableRow?.points ?? null,
     shortTitle: context.shortTitles.get(row.sessionId) ?? null,
+    family: context.families.get(row.sessionId) ?? null,
   }
+}
+
+/**
+ * colour ranks, one per T3 thread family rather than per session, so a thread
+ * and the agents it delegated to share a colour in the strip, the ledger and
+ * the lanes. `lists` are ranked in turn, each by its families' summed share,
+ * and a family keeps the rank of the first list it appears in; a session with
+ * no family is a family of one, which is exactly the old per-session rank.
+ */
+export function familyRanks(lists: SessionSplit[][], families: Map<string, ThreadFamily>): Map<string, number> {
+  const keyOf = (row: SessionSplit) => families.get(row.sessionId)?.id ?? `session:${row.sessionId}`
+  const rankOfKey = new Map<string, number>()
+  for (const list of lists) {
+    const shareOf = new Map<string, number>()
+    for (const row of list) shareOf.set(keyOf(row), (shareOf.get(keyOf(row)) ?? 0) + row.share)
+    for (const [key] of [...shareOf].sort((a, b) => b[1] - a[1])) {
+      if (!rankOfKey.has(key)) rankOfKey.set(key, rankOfKey.size)
+    }
+  }
+  const out = new Map<string, number>()
+  for (const list of lists) for (const row of list) out.set(row.sessionId, rankOfKey.get(keyOf(row))!)
+  return out
 }
 
 export type WeekSplit = Omit<WindowSplit, 'sessions'> & { sessions: SessionRow[] }
@@ -345,15 +376,14 @@ export async function buildState(options: Options = {}): Promise<State> {
   const rawFable = fableName
     ? splitFable(records, sessions, whole ? openedAtZero(fableRows, fableRows.at(-1)?.resetsAt ?? null) : fableRows, window)
     : null
-  const shortTitles = claudeThreadTitles(statePath(home))
-  const rowContext: RowContext = { now, sessions, shortTitles, fable: rawFable }
+  const natives = nativeThreads('claudeAgent', statePath(home))
+  const shortTitles = claudeThreadTitles(statePath(home), natives)
+  const families = claudeThreadFamilies(statePath(home), natives)
+  const rowContext: RowContext = { now, sessions, shortTitles, families, fable: rawFable }
 
   // the week section ranks by Fable share, then weekly share, so the top Fable
   // mover takes the first colour and both week strips agree with its list
-  const weekRank = new Map<string, number>()
-  for (const row of [...(rawFable?.sessions ?? []), ...(rawWeekly?.sessions ?? [])]) {
-    if (!weekRank.has(row.sessionId)) weekRank.set(row.sessionId, weekRank.size)
-  }
+  const weekRank = familyRanks([rawFable?.sessions ?? [], rawWeekly?.sessions ?? []], families)
   const toRow = (row: SessionSplit, rank: number): SessionRow => sessionRow(row, rank, rowContext)
   const withRows = (raw: WindowSplit | null): WeekSplit | null =>
     raw ? { ...raw, sessions: raw.sessions.map((row) => toRow(row, weekRank.get(row.sessionId)!)) } : null
@@ -372,7 +402,8 @@ export async function buildState(options: Options = {}): Promise<State> {
       blockStart: current.block.start,
       blockEnd: current.block.resetKey,
     })
-    split = { ...raw, sessions: raw.sessions.map(toRow) }
+    const blockRank = familyRanks([raw.sessions], families)
+    split = { ...raw, sessions: raw.sessions.map((row) => toRow(row, blockRank.get(row.sessionId)!)) }
     block = {
       start: current.block.start,
       resetsAt: current.block.resetKey,
