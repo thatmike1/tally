@@ -13,7 +13,7 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import type { CodexRollout } from './codex-sessions'
 
 /** bump when `parseRolloutLines` starts reading something new, so files still on disk are read again */
-export const CODEX_PARSER_VERSION = 1
+export const CODEX_PARSER_VERSION = 2
 
 export function codexStorePath(home = homedir()): string {
   return join(home, '.cache', 'tally', 'codex-rollouts.sqlite')

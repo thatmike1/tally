@@ -342,6 +342,32 @@ describe('codexSessionDetail', () => {
 describe('splitCodexWeek', () => {
   const window = { from: FROM, resetsAt: RESET }
 
+  it.each([
+    '[T3 Code: the agent in T3 thread "189cc7c8-f20c-4eb8-8a96-3f131bc1868c" sent this message, not the user.]\n\nAct as the review sub-agent for this task.',
+    '[T3 Code: scheduled task "task-id" sent this prompt, not the user typing in this chat.]',
+    "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]",
+  ])('uses the task text from an unmapped rollout starting with %s', (header) => {
+    const task = 'Review the capture undo change.'
+    const mirrored = parseRolloutLines('/r/child.jsonl', [
+      meta('child', { originator: 'T3 Code' }),
+      user(`${header}\n\n${task}`),
+      turn('gpt-5.6-sol'),
+      usage('child', 'r1', FROM + 100, sol(10)),
+    ])!
+    const split = splitCodexWeek([mirrored], window, { t: FROM + 300, pct: 2 }, new Map(), FROM + 300)!
+    expect(split.threads[0]).toMatchObject({ title: task, t3ThreadId: null })
+  })
+
+  it('uses the native rollout id when Codex gives its session a different id', () => {
+    const root = rollout('native-id', [['r1', FROM + 100, 10]], { session_id: 'session-id' })
+    const t3 = new Map([['native-id', { threadId: 't3-thread', title: 'Review the rollout', live: true }]])
+    const anchor = { t: FROM + 150, pct: 2 }
+    const current = splitCodexWeek([root], window, anchor, t3, anchor.t)!
+    expect(current.threads[0]).toMatchObject({ id: 'session-id', t3ThreadId: 't3-thread', title: 'Review the rollout', live: true })
+    const frozen = splitCodexWeek([root], window, anchor, t3, anchor.t, false)!
+    expect(frozen.threads[0]?.live).toBe(false)
+  })
+
   it('judges liveness by the last write before the cutoff, not one after it', () => {
     const late = rollout('a', [['r1', FROM + 100, 10]])
     late.lastT = FROM + 9_000

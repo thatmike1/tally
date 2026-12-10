@@ -8,7 +8,7 @@
 // are merged into segments the same way a Claude lane's requests are.
 //
 // T3 Code is running and writing to this file, so it is opened read-only.
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -162,6 +162,7 @@ export function otherThreads(from: number, to: number, path = statePath(), gap =
         rows.delete(String(row.thread_id))
       }
     }
+    const lookup = v2 ? threadTitleLookup(db) : null
     const out: Thread[] = []
     for (const row of rows.values()) {
       const provider = String(row.provider ?? '')
@@ -185,7 +186,7 @@ export function otherThreads(from: number, to: number, path = statePath(), gap =
       const segments = segmentsOfTimes(inWindow, gap)
       out.push({
         id,
-        title: String(row.title ?? 'untitled'),
+        title: usableThreadTitle(row.title) ?? delegateTitle(lookup, id) ?? transcriptTitle(String(row.title ?? '')) ?? 'untitled',
         kind: provider,
         project: row.project === null || row.project === undefined ? null : String(row.project),
         start: segments[0]!.start,
@@ -214,7 +215,7 @@ export function otherThreads(from: number, to: number, path = statePath(), gap =
 
 export interface NativeThread {
   threadId: string
-  title: string
+  title: string | null
   live: boolean
   cwd: string | null
 }
@@ -226,6 +227,46 @@ function payload(value: unknown): Record<string, unknown> | null {
   } catch {
     return null
   }
+}
+
+const T3_PROMPT_HEADER = /^\[T3 Code: (?:the agent in T3 thread |scheduled task |this message came through T3 Code's tools,)/
+const DELEGATE_INTRO = /^Act as the [\w-]+ sub-agent for this task\.\s*/i
+
+/** the prompt can carry a T3 envelope even when the thread lived on another machine */
+export function transcriptTitle(title: string | null): string | null {
+  if (title === null || !T3_PROMPT_HEADER.test(title)) return title
+  const end = title.indexOf(']')
+  if (end < 0) return null // older indexed titles may end inside the envelope
+  const task = title.slice(end + 1).trim()
+  if (/^Act as the /i.test(task) && !DELEGATE_INTRO.test(task)) return null
+  return task.replace(DELEGATE_INTRO, '').trim() || null
+}
+
+function usableThreadTitle(value: unknown): string | null {
+  const title = typeof value === 'string' ? value.trim() : ''
+  return title && title.toLowerCase() !== 'untitled' &&
+    !T3_PROMPT_HEADER.test(title) && !DELEGATE_INTRO.test(title) ? title : null
+}
+
+function threadTitleLookup(db: DatabaseSync): StatementSync | null {
+  const lineage = db.prepare("SELECT 1 FROM pragma_table_info('orchestration_v2_projection_threads') WHERE name = 'payload_json'").get()
+  return lineage ? db.prepare('SELECT title, payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?') : null
+}
+
+function delegateTitle(lookup: StatementSync | null, threadId: string): string | null {
+  if (!lookup) return null
+  const seen = new Set([threadId])
+  let thread = lookup.get(threadId)
+  while (thread) {
+    const lineage = jsonObject(payload(thread.payload_json)?.lineage)
+    const parent = lineage?.parentThreadId
+    if (lineage?.relationshipToParent !== 'subagent' || typeof parent !== 'string' || seen.has(parent)) break
+    seen.add(parent)
+    thread = lookup.get(parent)
+    const title = usableThreadTitle(thread?.title)
+    if (title) return `${title} · delegate`
+  }
+  return null
 }
 
 /**
@@ -255,9 +296,8 @@ export function nativeThreads(provider: string, path = statePath()): Map<string,
         const cursor = payload(row.cursor)
         const id = provider === 'claudeAgent' ? cursor?.resume : cursor?.threadId
         if (typeof id !== 'string' || !id) continue
-        if (provider === 'claudeAgent' && (typeof row.title !== 'string' || !row.title.trim())) continue
         out.set(id, {
-          threadId: String(row.thread_id), title: provider === 'claudeAgent' ? String(row.title).trim() : String(row.title ?? 'untitled'),
+          threadId: String(row.thread_id), title: usableThreadTitle(row.title),
           live: row.active !== null, cwd: null,
         })
       }
@@ -277,12 +317,14 @@ export function nativeThreads(provider: string, path = statePath()): Map<string,
          WHERE pt.provider = ? AND t.deleted_at IS NULL
          ORDER BY pt.updated_at
       `).all(provider)
+      const lookup = threadTitleLookup(db)
       for (const row of rows) {
         const id = jsonObject(payload(row.payload_json)?.nativeThreadRef)?.nativeId
         if (typeof id !== 'string' || !id) continue
         const cwd = payload(row.session)?.cwd
+        const threadId = String(row.thread_id)
         out.set(id, {
-          threadId: String(row.thread_id), title: provider === 'claudeAgent' ? String(row.title).trim() : String(row.title ?? 'untitled'),
+          threadId, title: usableThreadTitle(row.title) ?? delegateTitle(lookup, threadId),
           live: row.live === 1, cwd: typeof cwd === 'string' ? cwd : null,
         })
       }
@@ -300,9 +342,9 @@ export function claudeThreadTitles(
   path = statePath(),
   natives: Map<string, NativeThread> = nativeThreads('claudeAgent', path),
 ): Map<string, string> {
-  return new Map([...natives]
-    .filter(([, thread]) => thread.title)
-    .map(([id, thread]) => [id, thread.title]))
+  const titles = new Map<string, string>()
+  for (const [id, { title }] of natives) if (title) titles.set(id, title)
+  return titles
 }
 
 /** the T3 thread a group of sessions is named after: the one at the top of a delegate chain */
@@ -336,7 +378,7 @@ export function claudeThreadFamilies(
   const out = new Map<string, ThreadFamily>()
   if (!natives.size) return out
   const parents = new Map<string, string>()
-  const titles = new Map<string, string>()
+  const titles = new Map<string, string | null>()
   let db: DatabaseSync
   try {
     db = openReadOnly(path)
@@ -354,7 +396,7 @@ export function claudeThreadFamilies(
       `).all()
       for (const row of rows) {
         const id = String(row.id)
-        titles.set(id, String(row.title ?? '').trim())
+        titles.set(id, usableThreadTitle(row.title))
         if (typeof row.parent === 'string' && row.parent && row.parent !== id) parents.set(id, row.parent)
       }
     }
@@ -378,7 +420,7 @@ export function claudeThreadFamilies(
   }
   for (const [session, thread] of natives) {
     const root = rootOf(thread.threadId)
-    out.set(session, { id: root, title: titles.get(root) || thread.title, lead: root === thread.threadId })
+    out.set(session, { id: root, title: titles.get(root) ?? thread.title ?? 'untitled', lead: root === thread.threadId })
   }
   return out
 }

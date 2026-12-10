@@ -9,7 +9,7 @@ import { Hono } from 'hono'
 import { defaultConfig } from './config'
 import { sessionDetail } from './session-detail'
 import { codexSessionDetail, codexSessionRoots } from './codex-sessions'
-import { statePath } from './t3'
+import { claudeThreadTitles, statePath } from './t3'
 import { codexHistoryRoutes } from './history-codex'
 import { historyRoutes } from './history-claude'
 import { BadRange, parseRange, rangeLanes, rangeSplit } from './range'
@@ -83,7 +83,8 @@ export function createApp(options: AppConfig = {}) {
       at,
     })
     if (!detail) return c.json({ error: `no transcript for session ${id}` }, 404)
-    return c.json(detail)
+    const title = claudeThreadTitles(statePath(stateOptions.home ?? homedir())).get(id) ?? detail.title
+    return c.json({ ...detail, title })
   })
 
   // `?from=<unix>&to=<unix>`: the meters' movement over any range the timeline

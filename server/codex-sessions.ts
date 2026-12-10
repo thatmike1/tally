@@ -14,7 +14,7 @@ import { createInterface } from 'node:readline'
 import { codexSourceNames, codexSourcesDir } from './codex-observed'
 import { CODEX_WEEK_MINUTES } from './codex-usage'
 import { agentsviewUrl } from './session-detail'
-import { nativeThreads, statePath } from './t3'
+import { nativeThreads, statePath, transcriptTitle, type NativeThread } from './t3'
 import { codexSpeed, jsonObject, speedMultiplier, t3TurnSpeeds, type CodexSpeed } from './codex-speed'
 import { modelFact, modelFacts } from './models'
 import type { CodexRolloutStore } from './codex-store'
@@ -211,7 +211,9 @@ export function parseRolloutLines(path: string, lines: Iterable<string>): CodexR
     } else if (line.type === 'response_item' && payload.role === 'user' && meta && meta.firstPrompt === null) {
       const content = Array.isArray(payload.content) ? payload.content : []
       const text = content.map((part: unknown) => jsonObject(part)?.text).filter((text): text is string => typeof text === 'string').join(' ')
-      if (text.trim() && !injected(text)) meta.firstPrompt = text.trim().replace(/\s+/g, ' ').slice(0, 140)
+      if (text.trim() && !injected(text)) {
+        meta.firstPrompt = transcriptTitle(text.trim())?.replace(/\s+/g, ' ').slice(0, 140) ?? null
+      }
     }
   }
   if (!meta) return null
@@ -381,13 +383,7 @@ export function cutRollout(rollout: CodexRollout, until: number): CodexRollout {
 }
 
 /** what T3 knows about a Codex thread it ran */
-export interface T3CodexThread {
-  /** T3's own thread id, the id its lane carries */
-  threadId: string
-  title: string
-  /** a turn is in flight */
-  live: boolean
-}
+export type T3CodexThread = Pick<NativeThread, 'threadId' | 'title' | 'live'>
 
 /** T3's threads keyed by the Codex thread id T3 resumes */
 export function t3CodexThreads(path: string): Map<string, T3CodexThread> {
@@ -491,6 +487,7 @@ export function splitCodexWeek(
   anchor: { t: number; pct: number } | null,
   t3: Map<string, T3CodexThread>,
   now: number,
+  showLive = true,
 ): CodexWeekSplit | null {
   const openai = rollouts.filter((rollout) => rollout.openai)
   // the rollouts' own readings can be fresher than the reader's five-minute tick.
@@ -551,12 +548,12 @@ export function splitCodexWeek(
     .map(([id, row]): Omit<CodexThreadRow, 'color'> => {
       const lead = row.lead ?? row.any
       const share = totalAllowanceCredits > 0 ? row.allowanceCredits / totalAllowanceCredits : 0
-      const known = t3.get(id)
+      const known = t3.get(id) ?? t3.get(lead.id)
       const project = lead.cwd ? basename(lead.cwd) : null
       return {
         id,
         t3ThreadId: known?.threadId ?? null,
-        title: known?.title ?? lead.firstPrompt ?? `${project ?? 'codex'} · ${id.slice(0, 8)}`,
+        title: known?.title ?? transcriptTitle(lead.firstPrompt) ?? `${project ?? 'codex'} · ${id.slice(0, 8)}`,
         via: via(lead.originator),
         project,
         credits: row.credits,
@@ -568,7 +565,7 @@ export function splitCodexWeek(
         unpriced: row.unpriced,
         start: row.start,
         end: row.end,
-        live: known?.live ?? now - row.lastWrite < LIVE_WINDOW,
+        live: showLive && (known?.live ?? now - row.lastWrite < LIVE_WINDOW),
       }
     })
     .sort((a, b) => b.share - a.share)
@@ -683,19 +680,19 @@ export async function codexSessionDetail(rootId: string, options: { root?: strin
   const subagents = rollouts.filter((r) => r !== lead).map((r) => codexLane(r, seen)).sort((a, b) => a.start - b.start)
   const lanes = [parent, ...subagents]
   const withRequests = lanes.filter((lane) => lane.requests.length)
-  const known = options.t3 ? t3CodexThreads(options.t3).get(rootId) : undefined
+  const t3 = options.t3 ? t3CodexThreads(options.t3) : undefined
+  const known = t3?.get(rootId) ?? t3?.get(lead.id)
   const lastWrite = Math.max(0, ...rollouts.map((r) => r.lastT ?? 0))
   return {
     sessionId: `codex:${rootId}`,
     project: lead.cwd ?? 'codex',
-    title: known?.title ?? lead.firstPrompt,
+    title: known?.title ?? transcriptTitle(lead.firstPrompt),
     start: withRequests.length ? Math.min(...withRequests.map((l) => l.start)) : parent.start,
     end: withRequests.length ? Math.max(...withRequests.map((l) => l.end)) : parent.end,
     cost: lanes.reduce((sum, l) => sum + l.cost, 0),
     tokens: lanes.reduce((sum, l) => sum + l.tokens, 0),
     requests: lanes.reduce((sum, l) => sum + l.requests.length, 0),
-    // T3's in-flight turn is about right now, so a frozen thread goes by its last write alone
-    live: (frozen ? undefined : known?.live) ?? now - lastWrite < LIVE_WINDOW,
+    live: !frozen && (known?.live ?? now - lastWrite < LIVE_WINDOW),
     parent,
     subagents,
     agentsview: agentsviewUrl(options.agentsviewUrl ?? null, `codex:${rootId}`),
